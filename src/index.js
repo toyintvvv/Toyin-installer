@@ -42,7 +42,7 @@ bot.start(async ctx=>{
  if(process.env.BOT_VIDEO) await ctx.replyWithVideo(process.env.BOT_VIDEO,{caption}); else await say(ctx,caption);
  if(await gate(ctx)) await say(ctx,'Choose an action:',Markup.keyboard([['🔐 Authorize VPS'],['🚀 Install Panel'],['📚 Help']]).resize());
 });
-bot.hears('🔐 Authorize VPS',async ctx=>{if(!await gate(ctx))return;sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'Enter the VPS public IP address or SSH hostname:');});
+bot.hears('🔐 Authorize VPS',async ctx=>{if(!await gate(ctx))return;sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'Enter VPS HOST IP (public IPv4 address only):');});
 bot.hears('📚 Help',async ctx=>{if(await gate(ctx))await say(ctx,'Send /authorize to save VPS SSH details once, then choose Pterodactyl or Pelican from Install Panel. SSH authorization retries for up to 60 seconds.\n\nRequirements: supported Ubuntu 22.04/24.04 or Debian 11–13, root SSH access, 2 GB RAM minimum (4 GB recommended), 12 GB free disk, public DNS A records for panel and node domains, and Docker-capable virtualization. Ports 80/443/8080/2022 and your game allocation range must be reachable.');});
 bot.hears('🚀 Install Panel',async ctx=>{if(!await gate(ctx))return;const profile=store.getVps(ctx.from.id);if(!profile){await say(ctx,'No VPS authorized yet. Send /authorize and enter the SSH details once.');return;}sessions.set(ctx.from.id,{step:'panelType',data:{...profile}});await say(ctx,prompts.panelType,Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));});
 bot.action(/^panel_(ptero|pelican)$/,async ctx=>{await ctx.answerCbQuery();const s=sessions.get(ctx.from.id);if(!s||s.step!=='panelType')return;s.data.panelType=ctx.match[1];s.step='panelDomain';await say(ctx,prompts.panelDomain);});
@@ -76,7 +76,7 @@ function createLiveLog(ctx, chatId, messageId) {
   }
  };
 }
-bot.command('authorize',async ctx=>{if(!await gate(ctx))return;sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'Authorize a VPS once. Enter its public IP address or SSH hostname:');});
+bot.command('authorize',async ctx=>{if(!await gate(ctx))return;sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'Authorize a VPS once. Enter VPS HOST IP (public IPv4 address only):');});
 bot.command('vps',async ctx=>{if(!await gate(ctx))return;const v=store.getVps(ctx.from.id);await say(ctx,v?`✅ Authorized VPS\nHost: ${v.host}\nSSH user: ${v.username}\nSSH port: ${v.port}\nUse /install to choose Pterodactyl or Pelican.\nUse /authorize to replace it or /revokevps to remove it.`:'No VPS authorized. Send /authorize.');});
 bot.command('revokevps',async ctx=>{store.removeVps(ctx.from.id);sessions.delete(ctx.from.id);await say(ctx,'Saved VPS authorization removed.');});
 bot.on('text',async ctx=>{
@@ -85,10 +85,10 @@ bot.on('text',async ctx=>{
  const step=s.step, value=ctx.message.text.trim();
  if(value==='/cancel'){sessions.delete(id);await say(ctx,'Installation cancelled. Send /install to start again.');return;}
  if(value.startsWith('/'))return;
- if(step==='authHost'&&!/^[a-z0-9.-]+$/i.test(value)){await say(ctx,'Invalid host/IP. Enter the public VPS address again.');return;}
- if(step==='authHost'){s.data.host=value;s.step='authUsername';await say(ctx,'Enter SSH username (usually root):');return;}
- if(step==='authUsername'){s.data.username=value;s.step='authPort';await say(ctx,'Enter SSH port (usually 22):');return;}
- if(step==='authPort'){const n=Number(value);if(!Number.isInteger(n)||n<1||n>65535){await say(ctx,'Enter a valid port from 1 to 65535.');return;}s.data.port=n;s.step='authPassword';await say(ctx,'Enter SSH password. It will be encrypted before being saved for your Telegram account.');return;}
+ if(step==='authHost'&&!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value)){await say(ctx,'Invalid HOST IP. Enter the VPS public IPv4 address, for example 203.0.113.10:');return;}
+ if(step==='authHost'){const octets=value.split('.').map(Number);if(octets.some(n=>n>255)){await say(ctx,'Invalid IPv4 address. Enter the VPS HOST IP again:');return;}s.data.host=value;s.step='authPort';await say(ctx,'Enter SSH PORT (22):');return;}
+ if(step==='authPort'){const n=Number(value);if(!Number.isInteger(n)||n<1||n>65535){await say(ctx,'Enter a valid SSH port. For your VPS, use 22.');return;}s.data.port=n;s.step='authUsername';await say(ctx,'Enter SSH USERNAME (root):');return;}
+ if(step==='authUsername'){s.data.username=value;s.step='authPassword';await say(ctx,'Enter SSH PASSWORD for this VPS. It will be encrypted before being saved for your Telegram account.');return;}
  if(step==='authPassword'){s.data.password=value;const status=await say(ctx,'🔐 Authorizing VPS…');try{const ssh=await connectSSH(s.data,line=>ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`🔐 VPS authorization\n${line}`).catch(()=>{}));ssh.end();store.saveVps(id,s.data);sessions.delete(id);await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,'✅ VPS authorized and saved securely.\n\nNow press 🚀 Install Panel or send /install, then select Pterodactyl or Pelican. SSH details will not be requested again unless you use /authorize.');}catch(e){sessions.delete(id);await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`❌ VPS authorization failed\n${String(e.message||e).slice(0,1200)}\n\nSend /authorize to try again.`).catch(()=>{});}return;}
  if(step==='password')s.data.password=value;
  else if(step==='confirmPassword'){
