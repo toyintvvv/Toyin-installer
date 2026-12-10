@@ -1,0 +1,51 @@
+{
+  "_comment": "Toyin VPS installer bundled egg definition. Import through Pterodactyl Admin > Nests > Import Egg.",
+  "meta": {
+    "version": "PTDL_v2",
+    "update_url": null
+  },
+  "exported_at": "2026-12-10T00:00:00+00:00",
+  "name": "Python",
+  "author": "support@pterodactyl.io",
+  "description": "Python application egg with requirements.txt support.",
+  "features": null,
+  "docker_images": {
+    "Python 3.12": "ghcr.io/parkervcp/yolks:python_3.12",
+    "Python 3.11": "ghcr.io/parkervcp/yolks:python_3.11"
+  },
+  "file_denylist": [],
+  "startup": "{{PY_FILE}}",
+  "config": {
+    "files": "{}",
+    "startup": "{\"done\": \"]$\"}",
+    "logs": "{}",
+    "stop": "^C"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/bash\\napt-get update\\napt-get install -y python3 python3-pip python3-venv\\n",
+      "container": "python:3.12-slim",
+      "entrypoint": "bash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Python file",
+      "description": "Python entry point",
+      "env_variable": "PY_FILE",
+      "default_value": "app.py",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:100"
+    },
+    {
+      "name": "Requirements file",
+      "description": "Requirements file path",
+      "env_variable": "REQUIREMENTS_FILE",
+      "default_value": "requirements.txt",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:100"
+    }
+  ]
+}

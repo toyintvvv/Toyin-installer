@@ -1,0 +1,42 @@
+{
+  "_comment": "Toyin VPS installer bundled egg definition. Import through Pterodactyl Admin > Nests > Import Egg.",
+  "meta": {
+    "version": "PTDL_v2",
+    "update_url": null
+  },
+  "exported_at": "2026-12-10T00:00:00+00:00",
+  "name": "Node.js",
+  "author": "support@pterodactyl.io",
+  "description": "Node.js application egg. Installs dependencies when package.json exists.",
+  "features": null,
+  "docker_images": {
+    "Node.js 22": "ghcr.io/parkervcp/yolks:nodejs_22",
+    "Node.js 20": "ghcr.io/parkervcp/yolks:nodejs_20"
+  },
+  "file_denylist": [],
+  "startup": "{{STARTUP_FILE}}",
+  "config": {
+    "files": "{}",
+    "startup": "{\"done\": \"listening\"}",
+    "logs": "{}",
+    "stop": "^C"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/bash\\napt-get update\\napt-get install -y curl ca-certificates\\n",
+      "container": "node:20-bookworm-slim",
+      "entrypoint": "bash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Startup file",
+      "description": "Startup file",
+      "env_variable": "STARTUP_FILE",
+      "default_value": "index.js",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:100"
+    }
+  ]
+}
