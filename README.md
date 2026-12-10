@@ -50,3 +50,6 @@ The installer now performs a TCP reachability check before starting SSH. If TCP 
 ## M•Toyin Cloud machine defaults
 
 For M•Toyin Cloud machines, enter the actual SSH username and public SSH port shown by the machine setup (commonly `root` and `22`). The machine image may listen on guest port `2222` while the provider maps public TCP port `22` to it; use the public port from the machine details.
+
+### One-time VPS authorization fields
+`/authorize` now collects these four fields in order: public HOST IPv4, SSH PORT (enter `22`), SSH USERNAME (enter `root`), and SSH PASSWORD. The bot tests the SSH connection for up to 60 seconds and only saves the credentials after SSH authentication succeeds. If the error is `TCP connect timed out`, the bot cannot reach `HOST_IP:22` at the network level; check the VPS public IP, inbound firewall/security-group rule for TCP 22, and that sshd is listening on port 22. A password or username change cannot fix a TCP timeout.
