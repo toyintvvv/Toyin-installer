@@ -1,0 +1,20 @@
+TOYIN INSTALLER BOT — RELEASE STATUS
+
+Included:
+- Telegram bot with owner/access controls and force-join support.
+- SSH provisioning workflow for supported Ubuntu/Debian hosts.
+- Live single-message install log with WAT timestamps.
+- Fly/Toyin Cloud detection and Panel-only path using persistent /data.
+- Conventional VPS path for Pterodactyl Panel + Wings (must be tested on a disposable VPS).
+
+Not complete / do not claim as implemented:
+- Pelican installation flow and Pelican-specific API integration.
+- Complete automatic import/synchronization of every Egg from the official catalog.
+- Verified Pterodactyl Application API key creation and full API provisioning path.
+- End-to-end Wings heartbeat and server-container test.
+- Fly Machine Wings support (not supported by this image's current privilege model).
+
+The existing installer source itself warns about the unfinished API-token and Egg-import
+paths. Do not use on a production host or advertise as turnkey until those items are
+implemented and tested. No success message should be interpreted as a verified game
+server deployment without a successful Wings heartbeat and test container.
