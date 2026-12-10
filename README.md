@@ -8,40 +8,25 @@ Independent Telegram bot project. Node.js 20+, no native SQLite modules.
 3. `npm install`
 4. `npm start`
 
-## Current provisioning boundary — READ BEFORE USE
-The bot now edits one Telegram status message while installation runs, instead of sending a new Telegram message for every log line. Log lines are timestamped in West Africa Time (WAT), and the display keeps a rolling tail of recent output. API tokens and the generated Wings configuration are deliberately excluded from the visible log. The installer also detects Fly.io/container environments without systemd and stops with a clear explanation.
+## Provisioning behaviour and limits
+The bot edits one Telegram status message while installation runs, keeps the latest three timestamped lines, and avoids logging passwords, API tokens or Wings configuration. SSH credentials are encrypted in the bot's local JSON database. SSH host keys are pinned on first successful authorization and checked on later connections; a changed host key is rejected.
 
-This package includes a Pterodactyl path and a Pelican path. The Pelican path invokes the official Pelican installer in production profile and verifies the Docker stack and HTTPS endpoint. It intentionally does not claim Wings/node readiness: the admin must finish the Panel web installer and apply a node configuration. The Pterodactyl path provisions a Panel, location, node, allocations and Wings service, but it still needs a disposable VPS end-to-end acceptance test. Automatic full-catalog Egg synchronization and Wings heartbeat validation are not included yet. Do not use on production until tested on a disposable VPS.
+The Pterodactyl path pins Panel v1.15.3 and Wings v1.13.6 because this build uses the 1.x Application API and Nest/Egg schema; it installs the Panel, creates a least-privilege temporary Application API key, creates a location and node, adds the configured allocations (a broad range on conventional VPSs or three explicitly mapped ports on Fly), generates the node-specific Wings configuration, and starts Wings. On conventional systemd VPSs Wings runs as a systemd service. On the M•Toyin Cloud image Wings runs under Supervisor because that guest does not boot systemd. The temporary API key is deleted after provisioning.
 
-Supported OS target for Pterodactyl: Ubuntu 22.04/24.04/26.04 and Debian 12/13. Pelican uses its own official installer preflight. Wings requires Docker-capable virtualization; OpenVZ/LXC environments may not support it. Public A records for panel and node domains must exist before certificate issuance. Required inbound ports typically include 80, 443, 8080, 2022 and the game allocations range.
+The installer shallow-clones the official `pterodactyl/game-eggs`, `pterodactyl/generic-eggs`, and `pterodactyl/application-eggs` GitHub repositories over HTTPS, verifies each clone’s Git remote origin, validates PTDL_v1/PTDL_v2 JSON, converts legacy PTDL_v1 Docker image definitions using the same compatibility rules as Pterodactyl 1.15, and imports eggs, variables, startup/configuration data, and Docker image references into the Panel. Egg install scripts are stored as configuration and are not executed during import; they run only if an administrator later creates a server using that egg. Docker images are registered with each egg and Wings pulls the selected image when a server is installed or first started; the bot does not pre-download hundreds of large images onto the node. Review an egg’s install script and image source before production use.
 
-One VPS is intended to host both Panel and Wings. This software makes no claim that an installation is complete until end-to-end checks are added and passed.
+The Pelican path invokes Pelican's official production installer on supported conventional systemd VPS hosts. Pelican node/Wings auto-configuration is not yet included. The Fly Machine profile is Pterodactyl-focused; it is not certified for Pelican Wings.
 
+## Fly Machine compatibility
+The Toyin Cloud image now includes Docker Engine, launched under Supervisor with persistent Docker data at `/data/docker`. The Installer Bot runs live Docker daemon, test-container, network and privileged-container checks. If all pass, it creates the Pterodactyl node and Wings service under Supervisor. If checks fail, the Panel can still install but Wings is not enabled. Fly Machines are not KVM guests and do not support nested KVM; some game workloads may need kernel or networking features that Fly does not expose. A successful Wings process check is not proof that every game egg works.
 
-### API-token workflow clarification
-Users should never be asked to provide an existing Panel or API token. However, do not assume the current internal Sanctum token is an Application API credential: the API-key generation/authentication path still requires correction and validation against the installed Panel release before the Application API stage can be considered complete.
+The Cloud machine publishes public SSH 22 → guest 2222, HTTP 80, HTTPS 443 (also reverse-proxying the internal Wings API on 8080), SFTP 2022, and TCP/UDP game allocations. Fly exposes only three explicitly mapped game ports in this profile: `19132`, `25565`, and `27015`, each on TCP and UDP. The Cloud machine passes its exact RAM and game-port configuration to the guest; the Installer Bot reads `TOYIN_VPS_GAME_PORTS` automatically. `FLY_ALLOCATION_PORTS` is an optional bot-side override. Fly port-range forwarding sends multiple public ports to one internal port; that is not a valid one-to-one mapping for separate Wings game allocations. Full game catalogs need a conventional VPS with direct public port access. Ensure panel and node DNS A records point to the machine and that your Fly organization permits the required services and ports.
 
+## Supported OS targets
+Pterodactyl: Ubuntu 22.04/24.04/26.04 or Debian 12/13. Pelican: supported Ubuntu/Debian systemd hosts per its official installer. Root SSH and public DNS are required. Conventional VPS nodes should expose Docker, cgroups, networking, and the required inbound ports. The Fly profile uses Supervisor instead of systemd and remains capability-gated.
 
-### Resource checks
-
-The installer no longer enforces a minimum RAM or free-disk threshold. It logs warnings and attempts the installation on any supported OS/architecture. Very small filesystems or low-memory VPSs can still fail naturally during package installation or service startup; disabling the preflight gate cannot create additional resources. Node capacity is based on detected resources rather than advertising a fixed minimum.
-
-
-## Toyin Cloud Fly Machine support
-
-The installer recognizes the current Toyin Cloud Ubuntu 24.04 image (Supervisor, PHP 8.3, Composer, MariaDB, Redis, PHP-FPM and Nginx). On that image it installs the Panel into `/data/pterodactyl`, keeps the Panel database in the preconfigured persistent MariaDB data directory, configures Nginx for Fly edge TLS termination, and manages the queue worker with Supervisor rather than systemd.
-
-**Important limitation:** Fly Machines are container-based. This path installs and verifies the Panel runtime only. It does not install or claim a working Wings node, Docker daemon, allocations, or eggs. Fly Machines do not expose the host Docker daemon/kernel capabilities required for a normal Wings deployment. The bot reports this as a Panel-only installation, never as full Panel + Wings success. Use a conventional Ubuntu/Debian VPS with systemd and Docker daemon access for Wings.
-
-
-## Panel selection
-Use `/authorize` first to enter the VPS public host, SSH username, SSH port and password. The bot verifies SSH access for up to 60 seconds and saves the credentials encrypted for that Telegram user. Then use `/install` and choose Pterodactyl or Pelican; the saved VPS is used automatically. Use `/vps` to view the saved host and `/revokevps` to delete the authorization. Set a stable, long random `CREDENTIALS_SECRET` in `.env` so saved passwords remain decryptable across redeployments. The live status edits one Telegram message and displays only the latest three timestamped lines. Pelican deployment uses the official `https://pelican.dev/install.sh` installer with the production profile (Traefik, Panel, MariaDB and Redis). The bot does not ask for an administrator password in this path; complete the account creation page shown by Pelican after installation.
-
-## Remaining acceptance items
-- Import/synchronize the complete official Egg catalog (not implemented).
-- Verify Wings heartbeat and a real test container (not yet tested end-to-end).
-- Verify the Pterodactyl 2.0 API key, node and allocations on a disposable VPS.
-- Configure Pelican Wings after completing the web installer and creating a node (not automated in this release).
+## Production acceptance still required
+Static checks and successful SSH provisioning do not prove a real hosting platform. Before accepting customer workloads, test the deployed build with a disposable VPS: sign in to the Panel, confirm the node shows healthy/connected, create a test Minecraft or generic Node.js server, verify install/start/stop/console/SFTP, test a real TCP and UDP allocation from an external network, reboot the machine and confirm Docker/Wings restart, then verify persistent server files and backups. Do not advertise production game hosting until these checks pass.
 
 ## SSH connection diagnostics (updated build)
 The installer now performs a TCP reachability check before starting SSH. If TCP fails, the status tells you whether the host/port is unreachable. If TCP succeeds but the SSH handshake times out, the port is reachable but is not completing an SSH greeting; verify that the entered port is the VPS `sshd` port (normally 22), that the provider firewall permits inbound SSH from the bot host's outbound IP, and that the SSH daemon is running. Do not enter a panel URL, HTTP port 80/443, or a Fly private address that is not routable from the bot host. SSH authorization retries TCP and SSH handshakes within a 60-second overall deadline, using short per-attempt timeouts and keepalives; authentication rejection is reported immediately. Passwords are not written to logs.
@@ -53,3 +38,8 @@ For M•Toyin Cloud machines, enter the actual SSH username and public SSH port 
 
 ### One-time VPS authorization fields
 `/authorize` now collects these four fields in order: public HOST IPv4, SSH PORT (enter `22`), SSH USERNAME (enter `root`), and SSH PASSWORD. The bot tests the SSH connection for up to 60 seconds and only saves the credentials after SSH authentication succeeds. If the error is `TCP connect timed out`, the bot cannot reach `HOST_IP:22` at the network level; check the VPS public IP, inbound firewall/security-group rule for TCP 22, and that sshd is listening on port 22. A password or username change cannot fix a TCP timeout.
+
+
+## Live Docker and Wings capability checks
+
+The installer runs Docker daemon/socket, test-container, network and privileged-container checks and confirms it can pull the official `ghcr.io/pterodactyl/yolks:debian` image before creating a Wings node. On success it configures the node and Wings service, and synchronizes verified eggs from the official Pterodactyl catalog. The external Panel-to-Wings control path and a real server start must still be accepted on a live deployment.

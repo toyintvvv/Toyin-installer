@@ -1,20 +1,9 @@
-TOYIN INSTALLER BOT — RELEASE STATUS
+M•TOYIN INSTALLER BOT — BUILD STATUS
 
-Included:
-- Telegram bot with owner/access controls and force-join support.
-- SSH provisioning workflow for supported Ubuntu/Debian hosts.
-- Live single-message install log with WAT timestamps.
-- Fly/Toyin Cloud detection and Panel-only path using persistent /data.
-- Conventional VPS path for Pterodactyl Panel + Wings (must be tested on a disposable VPS).
+Included: SSH authorization with first-use host-key pinning; Pterodactyl Panel v1.15.3 and Wings v1.13.6 install; Docker daemon/container/network/privileged checks plus a smoke pull of the official Pterodactyl Yolks image; Application API location/node/allocation creation; node-specific Wings config; Wings under systemd on conventional VPSs or Supervisor on the Toyin Cloud image; official Pterodactyl game-eggs, generic-eggs and application-eggs repositories download with official GitHub repository origin checks; database import of eggs and variables; temporary Application API key deletion after provisioning; three-line live Telegram status.
 
-Not complete / do not claim as implemented:
-- Pelican installation flow and Pelican-specific API integration.
-- Complete automatic import/synchronization of every Egg from the official catalog.
-- Verified Pterodactyl Application API key creation and full API provisioning path.
-- End-to-end Wings heartbeat and server-container test.
-- Fly Machine Wings support (not supported by this image's current privilege model).
+The importer includes game, generic-language and application eggs. Each egg retains its Docker image mapping; Wings downloads the selected image on demand rather than pre-pulling the entire library. The official catalog may contain community-provided installation scripts. Import stores those scripts but does not execute them. Review an egg before creating servers from it.
 
-The existing installer source itself warns about the unfinished API-token and Egg-import
-paths. Do not use on a production host or advertise as turnkey until those items are
-implemented and tested. No success message should be interpreted as a verified game
-server deployment without a successful Wings heartbeat and test container.
+Panel is pinned to v1.15.3 because the automation uses the 1.x API/schema; Pterodactyl 2.0 uses a different API and egg/tag model. Fly Machines are not KVM guests. Wings is enabled only when live capability checks pass. Pelican panel installation is available on supported conventional systemd VPS hosts; automatic Pelican node/Wings provisioning is not included.
+
+Live acceptance still required: publish the updated Fly image, create a fresh Fly Machine, deploy the bot, install Panel/Wings, confirm Panel reports the node connected, and create/start a real test server. Static checks do not replace this live test.
