@@ -149,7 +149,7 @@ async function provision(c, log) {
   const ssh=await connectSSH(c);
   try {
     const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; systemd-detect-virt || true; uname -m",log);
-    if(!/(OS=ubuntu VERSION=(20\.04|22\.04|24\.04)|OS=debian VERSION=(11|12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 20.04/22.04/24.04 or Debian 11/12/13.');
+    if(!/(OS=ubuntu VERSION=(22\.04|24\.04)|OS=debian VERSION=(11|12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 22.04/24.04 or Debian 11/12/13.');
     if(!pre.includes('UID=0')) throw new Error('SSH user must have root privileges.');
     if(pre.includes('FLY_MACHINE=yes') || pre.includes('SYSTEMD_BOOTED=no')) {
       if (!pre.includes('FLY_MACHINE=yes')) throw new Error('This container is not a supported Fly Machine.');
