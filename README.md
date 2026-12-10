@@ -35,10 +35,18 @@ The installer recognizes the current Toyin Cloud Ubuntu 24.04 image (Supervisor,
 
 
 ## Panel selection
-Use `/install` and choose Pterodactyl or Pelican. Pelican deployment uses the official `https://pelican.dev/install.sh` installer with the production profile (Traefik, Panel, MariaDB and Redis). The bot does not ask for an administrator password in this path; complete the account creation page shown by Pelican after installation.
+Use `/authorize` first to enter the VPS public host, SSH username, SSH port and password. The bot verifies SSH access for up to 60 seconds and saves the credentials encrypted for that Telegram user. Then use `/install` and choose Pterodactyl or Pelican; the saved VPS is used automatically. Use `/vps` to view the saved host and `/revokevps` to delete the authorization. Set a stable, long random `CREDENTIALS_SECRET` in `.env` so saved passwords remain decryptable across redeployments. The live status edits one Telegram message and displays only the latest three timestamped lines. Pelican deployment uses the official `https://pelican.dev/install.sh` installer with the production profile (Traefik, Panel, MariaDB and Redis). The bot does not ask for an administrator password in this path; complete the account creation page shown by Pelican after installation.
 
 ## Remaining acceptance items
 - Import/synchronize the complete official Egg catalog (not implemented).
 - Verify Wings heartbeat and a real test container (not yet tested end-to-end).
 - Verify the Pterodactyl 2.0 API key, node and allocations on a disposable VPS.
 - Configure Pelican Wings after completing the web installer and creating a node (not automated in this release).
+
+## SSH connection diagnostics (updated build)
+The installer now performs a TCP reachability check before starting SSH. If TCP fails, the status tells you whether the host/port is unreachable. If TCP succeeds but the SSH handshake times out, the port is reachable but is not completing an SSH greeting; verify that the entered port is the VPS `sshd` port (normally 22), that the provider firewall permits inbound SSH from the bot host's outbound IP, and that the SSH daemon is running. Do not enter a panel URL, HTTP port 80/443, or a Fly private address that is not routable from the bot host. SSH authorization retries TCP and SSH handshakes within a 60-second overall deadline, using short per-attempt timeouts and keepalives; authentication rejection is reported immediately. Passwords are not written to logs.
+
+
+## M•Toyin Cloud machine defaults
+
+For M•Toyin Cloud machines, enter the actual SSH username and public SSH port shown by the machine setup (commonly `root` and `22`). The machine image may listen on guest port `2222` while the provider maps public TCP port `22` to it; use the public port from the machine details.
