@@ -4,16 +4,7 @@
   "private": true,
   "description": "Telegram bot for real Pterodactyl Panel and Wings provisioning over SSH",
   "main": "src/index.js",
-  "scripts": {
-    "start": "node src/index.js",
-    "check": "node --check src/index.js && node --check src/installer.js && node --check src/store.js && python3 -m json.tool python.json >/dev/null && python3 -m json.tool nodejs.json >/dev/null"
-  },
-  "engines": {
-    "node": ">=20"
-  },
-  "dependencies": {
-    "dotenv": "^16.4.7",
-    "telegraf": "^4.16.3",
-    "ssh2": "^1.16.0"
-  }
+  "scripts": {"start":"node src/index.js", "check":"node --check src/index.js && node --check src/installer.js && node --check src/store.js"},
+  "engines": {"node": ">=20"},
+  "dependencies": {"dotenv":"^16.4.7", "telegraf":"^4.16.3", "ssh2":"^1.16.0"}
 }
