@@ -3,12 +3,47 @@ const dns = require('node:dns').promises;
 const net = require('node:net');
 const https = require('node:https');
 
-function connectSSH(c) {
-  return new Promise((resolve,reject)=>{
-    const conn=new Client(); let done=false;
-    conn.on('ready',()=>{done=true;resolve(conn)}).on('error',e=>{if(!done)reject(e)});
-    conn.connect({host:c.host,port:Number(c.port||22),username:c.username,password:c.password,readyTimeout:20000,tryKeyboard:false});
-  });
+async function connectSSH(c, log=()=>{}) {
+  const host=String(c.host||'').trim().replace(/^ssh:\/\//i,'').replace(/\/$/,'');
+  const port=Number(c.port || 22);
+  const username=String(c.username || 'root').trim();
+  if(!host) throw new Error('SSH host is empty.');
+  if(!Number.isInteger(port)||port<1||port>65535) throw new Error('Invalid SSH port.');
+  if(!username) throw new Error('SSH username is empty.');
+  const deadline=Date.now()+60000; let attempt=0, lastError='No SSH attempt completed';
+  log(`Authorizing ${username}@${host}:${port} (up to 60 seconds)…`);
+  while(Date.now()<deadline) {
+    attempt++;
+    try {
+      const remaining=deadline-Date.now();
+      await new Promise((resolve,reject)=>{
+        const sock=net.createConnection({host,port});
+        const timer=setTimeout(()=>{sock.destroy();reject(new Error('TCP connect timed out'));},Math.min(7000,remaining));
+        sock.once('connect',()=>{clearTimeout(timer);sock.destroy();resolve();});
+        sock.once('error',e=>{clearTimeout(timer);reject(new Error(`TCP ${e.code||e.message}`));});
+      });
+      log(`SSH reachable; authenticating (attempt ${attempt})…`);
+      const conn=await new Promise((resolve,reject)=>{
+        const client=new Client(); let settled=false; let banner=false;
+        const ms=Math.max(1000,Math.min(12000,deadline-Date.now()));
+        const timer=setTimeout(()=>{if(settled)return;settled=true;client.end();reject(new Error(banner?'SSH banner received but authentication did not finish':'SSH server did not send its protocol banner'));},ms);
+        const fail=e=>{if(settled)return;settled=true;clearTimeout(timer);client.end();reject(e);};
+        client.on('banner',()=>{banner=true;log('SSH banner received; checking credentials…');});
+        client.on('ready',()=>{if(settled)return;settled=true;clearTimeout(timer);resolve(client);});
+        client.on('error',fail);
+        client.on('close',()=>{if(!settled)fail(new Error(banner?'SSH closed during authentication':'SSH closed before sending its banner'));});
+        client.connect({host,port,username,password:c.password,readyTimeout:ms,tryKeyboard:true,keepaliveInterval:10000,keepaliveCountMax:3,agentForward:false});
+      });
+      log('SSH authorization successful.'); return conn;
+    } catch(e) {
+      lastError=String(e?.message||e);
+      if(/authentication|all configured authentication methods failed|permission denied|unable to authenticate/i.test(lastError)) throw new Error(`SSH credentials rejected for ${username}@${host}:${port}. Check username and password. (${lastError})`);
+      if(Date.now()>=deadline) break;
+      log(`SSH not ready yet (attempt ${attempt}); retrying…`);
+      await new Promise(r=>setTimeout(r,Math.min(2000,Math.max(0,deadline-Date.now()))));
+    }
+  }
+  throw new Error(`SSH connection was retried for 60 seconds and timed out at ${host}:${port}. Last error: ${lastError}. Confirm the public IP, SSH port, firewall/security group and that sshd is running.`);
 }
 function exec(conn, command, onLine=()=>{}) {
   return new Promise((resolve,reject)=>conn.exec(command,{pty:false},(err,stream)=>{
@@ -145,8 +180,9 @@ php artisan --version
 
 async function provisionPelican(c, log) {
   log('Selected Pelican Panel. Checking supported Ubuntu/Debian host and Docker virtualization…');
+  log('Connecting to VPS over SSH…');
   await checkDns(c.panelDomain, c.host);
-  const ssh = await connectSSH(c);
+  const ssh = await connectSSH(c, log);
   try {
     const pre = await exec(ssh, "set -Eeuo pipefail; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo ARCH=$(uname -m); echo VIRT=$(systemd-detect-virt || true); echo SYSTEMD=$([ -d /run/systemd/system ] && echo yes || echo no); command -v docker >/dev/null && docker info >/dev/null 2>&1 && echo DOCKER=yes || echo DOCKER=no; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'", log);
     if (!pre.includes('UID=0')) throw new Error('SSH user must be root.');
@@ -178,7 +214,7 @@ async function provision(c, log) {
   if(net.isIP(c.host)===0 && !/^[a-z0-9.-]+$/i.test(c.host)) throw new Error('Invalid VPS host/IP');
   await checkDns(c.panelDomain,c.host);
   log('Connecting to VPS over SSH…');
-  const ssh=await connectSSH(c);
+  const ssh=await connectSSH(c, log);
   try {
     const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; systemd-detect-virt || true; uname -m",log);
     if(!/(OS=ubuntu VERSION=(22\.04|24\.04|26\.04)|OS=debian VERSION=(12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 22.04/24.04/26.04 or Debian 12/13.');
