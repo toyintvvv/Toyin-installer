@@ -142,14 +142,46 @@ php artisan --version
   return { preflight:pre, panelUrl:`https://${c.panelDomain}`, nodeDomain:c.nodeDomain, nodeId:null, ssh, panelOnly:true, dockerAvailable:docker.includes('DOCKER_DAEMON=yes') };
 }
 
+
+async function provisionPelican(c, log) {
+  log('Selected Pelican Panel. Checking supported Ubuntu/Debian host and Docker virtualization…');
+  await checkDns(c.panelDomain, c.host);
+  const ssh = await connectSSH(c);
+  try {
+    const pre = await exec(ssh, "set -Eeuo pipefail; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo ARCH=$(uname -m); echo VIRT=$(systemd-detect-virt || true); echo SYSTEMD=$([ -d /run/systemd/system ] && echo yes || echo no); command -v docker >/dev/null && docker info >/dev/null 2>&1 && echo DOCKER=yes || echo DOCKER=no; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'", log);
+    if (!pre.includes('UID=0')) throw new Error('SSH user must be root.');
+    if (!/(OS=ubuntu VERSION=(22\\.04|24\\.04|26\\.04)|OS=debian VERSION=(12|13))/.test(pre)) throw new Error('Pelican requires a supported Ubuntu 22.04/24.04/26.04 or Debian 12/13 host.');
+    if (pre.includes('SYSTEMD=no')) throw new Error('Pelican installation requires a systemd VPS, not a container-only Fly Machine.');
+    if (/VIRT=(openvz|lxc)/i.test(pre)) throw new Error('This virtualization may block Docker. Use KVM or ask the provider to confirm Docker support.');
+    await checkDns(c.nodeDomain, c.host);
+    log('Running the official Pelican installer in production profile (Traefik + Panel + MariaDB + Redis)…');
+    const cmd = `set -Eeuo pipefail
+if ss -ltn 2>/dev/null | grep -Eq ':(80|443)\\s'; then echo 'Ports 80/443 are already occupied; stop the existing web server before installing Pelican.'; exit 20; fi
+curl -fsSL https://pelican.dev/install.sh -o /tmp/pelican-install.sh
+bash /tmp/pelican-install.sh --domain ${q(c.panelDomain)} --email ${q(c.adminEmail)} --profile production --dir /opt/pelican
+`;
+    await exec(ssh, `bash -lc ${q(cmd)}`, log);
+    log('Verifying the Pelican stack and HTTPS endpoint…');
+    const verify = await exec(ssh, `bash -lc ${q(`set -Eeuo pipefail
+docker service ls --format '{{.Name}} {{.Replicas}}'
+curl -fsSI https://${c.panelDomain} | head -n 1
+ test -s /opt/pelican/pelican.env
+`)}`, log);
+    if (!verify.includes('pelican')) throw new Error('Pelican stack verification did not find the expected services.');
+    log('Pelican Panel stack is running. Wings is intentionally not marked complete: create the Pelican admin account, then configure a node and Wings using the Panel-generated node configuration.');
+    return { panelUrl: `https://${c.panelDomain}`, panelOnly: true, panelType: 'pelican', preflight: pre, ssh };
+  } catch (e) { ssh.end(); throw e; }
+}
+
 async function provision(c, log) {
+  if (c.panelType === 'pelican') return provisionPelican(c, log);
   if(net.isIP(c.host)===0 && !/^[a-z0-9.-]+$/i.test(c.host)) throw new Error('Invalid VPS host/IP');
   await checkDns(c.panelDomain,c.host);
   log('Connecting to VPS over SSH…');
   const ssh=await connectSSH(c);
   try {
     const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; systemd-detect-virt || true; uname -m",log);
-    if(!/(OS=ubuntu VERSION=(22\.04|24\.04)|OS=debian VERSION=(11|12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 22.04/24.04 or Debian 11/12/13.');
+    if(!/(OS=ubuntu VERSION=(22\.04|24\.04|26\.04)|OS=debian VERSION=(12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 22.04/24.04/26.04 or Debian 12/13.');
     if(!pre.includes('UID=0')) throw new Error('SSH user must have root privileges.');
     if(pre.includes('FLY_MACHINE=yes') || pre.includes('SYSTEMD_BOOTED=no')) {
       if (!pre.includes('FLY_MACHINE=yes')) throw new Error('This container is not a supported Fly Machine.');
@@ -165,8 +197,13 @@ async function provision(c, log) {
     const install=`set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl gnupg unzip tar git cron nginx mariadb-server redis-server php-fpm php-cli php-mysql php-gd php-mbstring php-bcmath php-xml php-curl php-zip php-intl php-sqlite3 composer certbot python3-certbot-nginx docker.io
-systemctl enable --now mariadb redis-server nginx docker cron
+apt-get install -y ca-certificates curl gnupg unzip tar git cron lsb-release software-properties-common
+. /etc/os-release
+if [ "$ID" = ubuntu ]; then add-apt-repository -y ppa:ondrej/php; apt-get update; else install -d /etc/apt/keyrings; curl -fsSL https://packages.sury.org/php/apt.gpg | gpg --dearmor -o /etc/apt/keyrings/sury-php.gpg; echo "deb [signed-by=/etc/apt/keyrings/sury-php.gpg] https://packages.sury.org/php/ $VERSION_CODENAME main" >/etc/apt/sources.list.d/sury-php.list; apt-get update; fi
+apt-get install -y ca-certificates curl gnupg unzip tar git cron nginx mariadb-server redis-server php8.3-fpm php8.3-cli php8.3-mysql php8.3-gd php8.3-mbstring php8.3-bcmath php8.3-xml php8.3-curl php8.3-zip php8.3-intl php8.3-sqlite3 composer certbot python3-certbot-nginx
+curl -fsSL https://get.docker.com | CHANNEL=stable sh
+update-alternatives --set php /usr/bin/php8.3 || true
+systemctl enable --now mariadb redis-server nginx docker cron php8.3-fpm
 install -d -o www-data -g www-data /var/www/pterodactyl /var/lib/pterodactyl/volumes /var/log/pterodactyl
 `;
     await exec(ssh,`bash -lc ${q(install)}`,log);
@@ -197,7 +234,7 @@ chown -R www-data:www-data /var/www/pterodactyl
     await exec(ssh,`bash -lc ${q(setup)}`,log);
     log('Configuring HTTPS and Panel web services…');
     const web=`set -Eeuo pipefail
-PHPV=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
+PHPV=8.3
 cat >/etc/nginx/sites-available/pterodactyl.conf <<'NGINX'
 server { listen 80; server_name ${c.panelDomain}; root /var/www/pterodactyl/public; index index.php; client_max_body_size 100m; location / { try_files $uri $uri/ /index.php?$query_string; } location ~ \.php$ { fastcgi_pass unix:/run/php/php${'${PHPV}'}-fpm.sock; fastcgi_index index.php; include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; } location ~ /\. { deny all; } }
 NGINX
@@ -255,10 +292,10 @@ systemctl daemon-reload
 `;
     await exec(ssh,`bash -lc ${q(wings)}`,log);
     log('Generating an internal administrator API credential on this newly installed Panel…');
-    const tokenPhp = `require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); $user=App\\Models\\User::where('email', ${JSON.stringify(c.adminEmail)})->firstOrFail(); echo $user->createToken('toyin-vps-installer', ['*'])->plainTextToken;`;
+    const tokenPhp = `require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); $user=Pterodactyl\\Models\\User::where('email', ${JSON.stringify(c.adminEmail)})->firstOrFail(); $identifier=Pterodactyl\\Models\\ApiKey::generateTokenIdentifier(Pterodactyl\\Models\\ApiKey::TYPE_APPLICATION); $secret=Illuminate\\Support\\Str::random(32); Pterodactyl\\Models\\ApiKey::forceCreate(['user_id'=>$user->id,'key_type'=>Pterodactyl\\Models\\ApiKey::TYPE_APPLICATION,'identifier'=>$identifier,'token'=>Illuminate\\Support\\Facades\\Crypt::encryptString($secret),'memo'=>'Toyin installer automation','r_servers'=>3,'r_nodes'=>3,'r_allocations'=>3,'r_users'=>3,'r_locations'=>3,'r_nests'=>3,'r_eggs'=>3,'r_database_hosts'=>3,'r_server_databases'=>3]); echo $identifier.$secret;`;
     const tokenB64 = Buffer.from(tokenPhp).toString('base64');
     const apiToken = (await exec(ssh, `cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${tokenB64}'));`)}`, ()=>{})).trim();
-    if (!/^ptlc_[A-Za-z0-9]+$/.test(apiToken)) throw new Error('Could not create an internal Panel API credential. Check the installed Panel version and Sanctum support.');
+    if (!/^ptla_[A-Za-z0-9]+$/.test(apiToken)) throw new Error('Could not create a valid Pterodactyl Application API key.');
     const apiBase = `https://${c.panelDomain}`;
     log('Creating the default location and Node-1 through the Panel API…');
     const loc = await panelRequest(apiBase, apiToken, 'POST', '/locations', {short:'toyin',long:'Toyin VPS'});
@@ -302,4 +339,4 @@ chmod 600 /etc/pterodactyl/config.yml
     return {preflight:pre, panelUrl:apiBase, nodeDomain:c.nodeDomain, nodeId, ssh};
   } catch(e) { ssh.end(); throw e; }
 }
-module.exports={provision,exec,connectSSH,panelRequest};
+module.exports={provision,provisionPelican,exec,connectSSH,panelRequest};

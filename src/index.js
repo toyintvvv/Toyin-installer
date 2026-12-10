@@ -38,13 +38,14 @@ async function gate(ctx){
 }
 bot.action('verify_join',async ctx=>{await ctx.answerCbQuery();if(await joined(ctx))await say(ctx,'✅ Membership verified. Send /start.');else await say(ctx,'You have not joined all required channels yet.');});
 bot.start(async ctx=>{
- const caption=`${process.env.BOT_NAME||'TOYIN VPS PTERO INSTALL BOT'}\n\nInstall a real Pterodactyl Panel and Wings on one VPS. One VPS = one complete installation.`;
+ const caption=`${process.env.BOT_NAME||'TOYIN PANEL INSTALLER'}\n\nInstall Pterodactyl or Pelican on a supported Ubuntu/Debian VPS.`;
  if(process.env.BOT_VIDEO) await ctx.replyWithVideo(process.env.BOT_VIDEO,{caption}); else await say(ctx,caption);
- if(await gate(ctx)) await say(ctx,'Choose an action:',Markup.keyboard([['🚀 Install Pterodactyl'],['📚 Help']]).resize());
+ if(await gate(ctx)) await say(ctx,'Choose an action:',Markup.keyboard([['🚀 Install Panel'],['📚 Help']]).resize());
 });
 bot.hears('📚 Help',async ctx=>{if(await gate(ctx))await say(ctx,'Requirements: supported Ubuntu 22.04/24.04 or Debian 11–13, root SSH access, 2 GB RAM minimum (4 GB recommended), 12 GB free disk, public DNS A records for panel and node domains, and Docker-capable virtualization. Ports 80/443/8080/2022 and your game allocation range must be reachable.');});
-bot.hears('🚀 Install Pterodactyl',async ctx=>{if(!await gate(ctx))return;sessions.set(ctx.from.id,{step:'host',data:{}});await say(ctx,prompts.host);});
-const prompts={host:'Enter VPS public IP address or hostname:',port:'Enter SSH port (usually 22):',username:'Enter SSH username (must be root):',password:'Enter SSH password:',panelDomain:'Enter panel domain (example: panel.example.com):',nodeDomain:'Enter node subdomain (example: node1.example.com):',adminEmail:'Enter admin email (example: name@example.com):',adminUsername:'Enter Panel admin username:',adminPassword:'Enter Panel admin password:',confirmPassword:'Confirm the Panel admin password:'};
+bot.hears('🚀 Install Panel',async ctx=>{if(!await gate(ctx))return;sessions.set(ctx.from.id,{step:'panelType',data:{}});await say(ctx,prompts.panelType,Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));});
+bot.action(/^panel_(ptero|pelican)$/,async ctx=>{await ctx.answerCbQuery();const s=sessions.get(ctx.from.id);if(!s||s.step!=='panelType')return;s.data.panelType=ctx.match[1];s.step='host';await say(ctx,prompts.host);});
+const prompts={panelType:'Choose your Panel:',host:'Enter VPS public IP address or hostname:',port:'Enter SSH port (usually 22):',username:'Enter SSH username (must be root):',password:'Enter SSH password:',panelDomain:'Enter panel domain (example: panel.example.com):',nodeDomain:'Enter node subdomain (example: node1.example.com):',adminEmail:'Enter admin email (example: name@example.com):',adminUsername:'Enter Panel admin username:',adminPassword:'Enter Panel admin password:',confirmPassword:'Confirm the Panel admin password:'};
 const fields=['host','port','username','password','panelDomain','nodeDomain','adminEmail','adminUsername','adminPassword','confirmPassword'];
 
 function createLiveLog(ctx, chatId, messageId) {
@@ -104,7 +105,9 @@ bot.on('text',async ctx=>{
    liveLog.push('Installation request accepted.');
    const result=await provision(d,line=>liveLog.push(line));
    await liveLog.flush();
-   if(result.panelOnly){
+   if(result.panelOnly && result.panelType==='pelican'){
+    await liveLog.finish(`✅ PELICAN PANEL DEPLOYED\n🌐 ${result.panelUrl}\n\n⚠️ Wings/node is not configured yet. Create the admin account at the installer page, then create a node and apply its generated Wings configuration. This run does not claim game-server hosting is ready.`);
+   } else if(result.panelOnly){
     await liveLog.finish(`✅ PTERODACTYL PANEL INSTALLED\n🌐 ${result.panelUrl}\n👤 Username: ${d.adminUsername}\n🔐 Password: (the password you entered)\n💾 Panel files and database: persistent /data\n🧩 PHP, Composer, MariaDB, Redis, Nginx and queue worker verified\n\n⚠️ WINGS NOT INSTALLED\nThis Fly.io Machine does not expose a host Docker daemon or the kernel privileges Wings needs. The Panel is installed, but Node-1, allocations and eggs have not been provisioned. No full Panel + Wings success is being claimed.`);
    } else {
     await liveLog.finish(`✅ PANEL AND NODE PROVISIONED\n🌐 ${result.panelUrl}\nNode: Node-1 (ID ${result.nodeId})\nNode domain: ${result.nodeDomain}\nAllocations: 901 (3000–3900)\nWings service: active\n\n⚠️ Python Engine and NODE JS egg import and end-to-end Wings heartbeat verification are not yet implemented in this build.`);
@@ -118,7 +121,7 @@ bot.on('text',async ctx=>{
   finally{sessions.delete(id);}
  }
 });
-bot.command('install',async ctx=>{if(await gate(ctx)){sessions.set(ctx.from.id,{step:'host',data:{}});await say(ctx,prompts.host);}});
+bot.command('install',async ctx=>{if(await gate(ctx)){sessions.set(ctx.from.id,{step:'panelType',data:{}});await say(ctx,prompts.panelType,Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));}});
 bot.command('ownermenu',async ctx=>{
  if(!isOwner(ctx.from.id))return;
  await say(ctx,'OWNER MENU\n/adduser <telegram_id> <hours|days|months|years> <amount>\n/deluser <telegram_id>\n/ban <telegram_id>\n/unban <telegram_id>\n/users\n/exemptadd @channel | Display Name\n/exemptdel @channel\n/exempts\n/stats\n/broadcast (reply to a message)');
