@@ -13,40 +13,106 @@ async function connectSSH(c, log=()=>{}) {
   if(!host) throw new Error('SSH host is empty.');
   if(!Number.isInteger(port)||port<1||port>65535) throw new Error('Invalid SSH port.');
   if(!username) throw new Error('SSH username is empty.');
-  const deadline=Date.now()+60000; let attempt=0, lastError='No SSH attempt completed';
-  log(`Authorizing ${username}@${host}:${port} (up to 60 seconds)…`);
+  if(typeof c.password!=='string' || !c.password.length) throw new Error('SSH password is missing.');
+  const deadline=Date.now()+60000;
+  let attempt=0, lastError='No SSH attempt completed';
+  log(`Connecting to ${username}@${host}:${port} (60-second limit)…`);
   while(Date.now()<deadline) {
     attempt++;
+    let sock;
     try {
       const remaining=deadline-Date.now();
-      await new Promise((resolve,reject)=>{
-        const sock=net.createConnection({host,port});
-        const timer=setTimeout(()=>{sock.destroy();reject(new Error('TCP connect timed out'));},Math.min(7000,remaining));
-        sock.once('connect',()=>{clearTimeout(timer);sock.destroy();resolve();});
-        sock.once('error',e=>{clearTimeout(timer);reject(new Error(`TCP ${e.code||e.message}`));});
+      // Establish one TCP socket and hand that same socket to ssh2. This avoids
+      // probing with a disposable connection and then racing a second connect.
+      sock=await new Promise((resolve,reject)=>{
+        const s=net.createConnection({host,port});
+        let done=false;
+        const finish=(err)=>{
+          if(done)return; done=true;
+          s.removeListener('connect',onConnect);
+          s.removeListener('error',onError);
+          s.setTimeout(0);
+          if(err){s.destroy();reject(err);} else resolve(s);
+        };
+        const onConnect=()=>finish();
+        const onError=e=>finish(new Error(`TCP ${e.code||e.message}`));
+        s.setTimeout(Math.min(10000,Math.max(1000,remaining)),()=>finish(new Error('TCP connect timed out')));
+        s.once('connect',onConnect);
+        s.once('error',onError);
       });
-      log(`SSH reachable; authenticating (attempt ${attempt})…`);
+      log(`TCP ${host}:${port} reachable; starting SSH handshake (attempt ${attempt})…`);
       const conn=await new Promise((resolve,reject)=>{
-        const client=new Client(); let settled=false; let banner=false;
-        const ms=Math.max(1000,Math.min(12000,deadline-Date.now()));
-        const timer=setTimeout(()=>{if(settled)return;settled=true;client.end();reject(new Error(banner?'SSH banner received but authentication did not finish':'SSH server did not send its protocol banner'));},ms);
-        const fail=e=>{if(settled)return;settled=true;clearTimeout(timer);client.end();reject(e);};
-        client.on('banner',()=>{banner=true;log('SSH banner received; checking credentials…');});
-        client.on('ready',()=>{if(settled)return;settled=true;clearTimeout(timer);resolve(client);});
+        const client=new Client();
+        let settled=false, bannerSeen=false;
+        const ms=Math.max(1000,Math.min(18000,deadline-Date.now()));
+        const timer=setTimeout(()=>{
+          if(settled)return;
+          settled=true;
+          client.end();
+          reject(new Error(bannerSeen?'SSH authentication/handshake timed out':'SSH server accepted TCP but did not send an SSH banner'));
+        },ms);
+        const fail=e=>{
+          if(settled)return;
+          settled=true;
+          clearTimeout(timer);
+          client.end();
+          reject(e);
+        };
+        client.on('banner',()=>{bannerSeen=true;});
+        client.on('keyboard-interactive',(name,instructions,instructionsLang,prompts,finish)=>{
+          // Some OpenSSH configurations offer password through keyboard-interactive
+          // instead of the SSH "password" method. Answer password prompts only.
+          const answers=prompts.map(p=>{
+            if(/password|passphrase/i.test(String(p.prompt||''))) return c.password;
+            return '';
+          });
+          if(prompts.some(p=>!/password|passphrase/i.test(String(p.prompt||'')))) {
+            fail(new Error('SSH server requested an unsupported interactive authentication challenge.'));
+            return;
+          }
+          finish(answers);
+        });
+        client.on('ready',()=>{
+          if(settled)return;
+          settled=true; clearTimeout(timer);
+          resolve(client);
+        });
         client.on('error',fail);
-        client.on('close',()=>{if(!settled)fail(new Error(banner?'SSH closed during authentication':'SSH closed before sending its banner'));});
-        client.connect({host,port,username,password:c.password,readyTimeout:ms,tryKeyboard:true,keepaliveInterval:10000,keepaliveCountMax:3,agentForward:false,hostVerifier:(key)=>{const fp='SHA256:'+crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/,'');if(c.hostKeySha256&&c.hostKeySha256!==fp){lastError='SSH host key changed; refusing possible man-in-the-middle connection.';return false;}c.hostKeySha256=fp;return true;}});
+        client.on('close',()=>{if(!settled)fail(new Error(bannerSeen?'SSH closed during authentication':'SSH closed before sending its banner'));});
+        const fingerprint=key=>'SHA256:'+crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/,'');
+        client.connect({
+          sock, username, password:c.password,
+          readyTimeout:ms,
+          tryKeyboard:true,
+          keepaliveInterval:10000,
+          keepaliveCountMax:3,
+          agentForward:false,
+          hostVerifier:key=>{
+            const fp=fingerprint(key);
+            if(c.hostKeySha256 && c.hostKeySha256!==fp) {
+              lastError='SSH host key changed; refusing possible man-in-the-middle connection.';
+              return false;
+            }
+            c.hostKeySha256=fp;
+            return true;
+          }
+        });
       });
-      log('SSH authorization successful.'); return conn;
+      log('SSH authentication successful.');
+      return conn;
     } catch(e) {
+      if(sock && !sock.destroyed) sock.destroy();
       lastError=String(e?.message||e);
-      if(/authentication|all configured authentication methods failed|permission denied|unable to authenticate/i.test(lastError)) throw new Error(`SSH credentials rejected for ${username}@${host}:${port}. Check username and password. (${lastError})`);
+      if(/authentication|all configured authentication methods failed|permission denied|unable to authenticate|interactive authentication challenge/i.test(lastError)) {
+        throw new Error(`SSH authentication failed for ${username}@${host}:${port}. Check the username/password or use a supported SSH key. (${lastError})`);
+      }
+      if(/host key changed/i.test(lastError)) throw new Error(lastError);
       if(Date.now()>=deadline) break;
-      log(`SSH not ready yet (attempt ${attempt}); retrying…`);
-      await new Promise(r=>setTimeout(r,Math.min(2000,Math.max(0,deadline-Date.now()))));
+      log(`SSH attempt ${attempt} failed (${lastError}); retrying…`);
+      await new Promise(r=>setTimeout(r,Math.min(1500,Math.max(0,deadline-Date.now()))));
     }
   }
-  throw new Error(`SSH connection was retried for 60 seconds and timed out at ${host}:${port}. Last error: ${lastError}. Confirm the public IP, SSH port, firewall/security group and that sshd is running.`);
+  throw new Error(`Could not establish SSH at ${host}:${port} within 60 seconds. Last error: ${lastError}. TCP failures indicate routing/firewall/port problems; TCP success followed by banner/handshake failures indicates the SSH service or protocol on that port.`);
 }
 function exec(conn, command, onLine=()=>{}) {
   return new Promise((resolve,reject)=>conn.exec(command,{pty:false},(err,stream)=>{
