@@ -1,0 +1,13 @@
+SSH CONNECTION LIFECYCLE UPDATE
+
+This release is based on the previously supplied TOYIN-PTERO-INSTALLER-BOT-ONE-SSH-FULL.zip.
+
+- SSH authentication is performed once for each installation session.
+- The authenticated SSH client is passed into Panel/Pelican provisioning.
+- Remote commands reuse that same authenticated SSH client.
+- No automatic second SSH login is attempted after authentication.
+- If the SSH socket closes or errors during provisioning, active commands fail with an explicit connection error.
+- The session owner in src/index.js closes the SSH client when the install completes, fails, or is cancelled.
+- The VPS password is removed from the in-memory session data after successful authentication.
+
+A network/provider can still close an SSH connection; the bot detects this and reports it rather than silently reconnecting.
