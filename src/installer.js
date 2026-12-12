@@ -468,7 +468,7 @@ supervisorctl status pteroq | grep RUNNING
     return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Panel installed over HTTP using the VPS IP. Wings was not enabled because this Fly profile does not guarantee a public direct 8080 mapping for an IP-only node. Use a DNS hostname for Wings or expose and verify the daemon port.',wingsCandidate:false};
   }
   log('Issuing HTTPS certificates for the Panel and Wings hostnames…');
-  const certDomains=[...new Set([c.panelDomain,c.nodeDomain])];
+  const certDomains=[...new Set([c.panelDomain,c.nodeDomain])].filter(d=>net.isIP(d)===0);
   const certArgs=certDomains.map(d=>`-d ${q(d)}`).join(' ');
   const certBootstrap=`set -Eeuo pipefail
 mkdir -p /data/nginx /data/cron /data/supervisor
@@ -479,7 +479,7 @@ ln -sfn /data/nginx/pterodactyl-acme.conf /etc/nginx/sites-enabled/pterodactyl.c
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
 supervisorctl restart nginx php-fpm
-if certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.panelDomain)} ${certArgs}; then
+if [ -n ${q(certArgs)} ] && certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.panelDomain)} ${certArgs}; then
   echo TOYIN_TLS_STATUS=LETSENCRYPT
 else
   echo '⚠️ Let’s Encrypt failed (DNS/port 80/rate limit). Creating a self-signed fallback; browsers will show a certificate warning until public ACME succeeds.'
@@ -812,7 +812,7 @@ async function provision(c, log, existingSsh) {
   c.nodeDomain=String(c.nodeDomain||c.host).trim().replace(/^https?:\/\//i,'').replace(/\/$/,'').toLowerCase();
   if(net.isIP(c.host)===0 && !/^[a-z0-9.-]+$/i.test(c.host)) throw new Error('Invalid VPS host/IP');
   if(!validEndpoint(c.panelDomain)||!validEndpoint(c.nodeDomain)) throw new Error('Panel and Wings addresses must each be a valid domain or public IPv4 address.');
-  if(Boolean(net.isIP(c.panelDomain))!==Boolean(net.isIP(c.nodeDomain))) throw new Error('Use domains for both Panel and Wings, or use the VPS public IP for both. Mixed domain/IP mode is not supported.');
+  // Panel and Wings are independent endpoints: either may be a DNS hostname or the VPS public IPv4.
   c.panelScheme=endpointScheme(c.panelDomain); c.nodeScheme=endpointScheme(c.nodeDomain);
   c.panelUrl=endpointUrl(c.panelDomain,c.panelScheme); c.nodeUrl=endpointUrl(c.nodeDomain,c.nodeScheme);
   if (c.panelType === 'pelican') { if(c.panelScheme==='http') throw new Error('Pelican production installer requires a DNS hostname with HTTPS; IP-only HTTP fallback is supported by the Pterodactyl installer.'); return provisionPelican(c, log, existingSsh); }
