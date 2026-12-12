@@ -1,0 +1,13 @@
+TOYIN PTERODACTYL INSTALLER 2.2.8
+
+Changes in this update
+- Keeps the existing Panel directory, .env, APP_KEY, database, admin users, existing nodes and customer data on retries. No fresh-install reset or database deletion was added.
+- Keeps the existing persistent Fly data layout and existing Fly Panel files.
+- Fixes native Wings health verification to probe its local HTTP API at http://127.0.0.1:8080/api/system (HTTP 200/401/403/404 are accepted as API responses).
+- Re-fetches allocations after creation on native VPS and Fly paths. Every requested port must have a valid numeric allocation ID, match the expected IP and remain unassigned. The installer fails verification rather than claiming incomplete allocations succeeded.
+- Keeps required Bots egg verification for Python Engine and NODE JS. Egg import errors remain fatal and are reported; existing eggs are retained/skipped rather than duplicated.
+- Retains the user-entered Panel domain in APP_URL and Laravel setup, plus storage:link verification.
+- Pelican remains a separate installer path.
+
+Safety
+This update does not add commands to drop databases, remove customer servers, delete Wings volumes, wipe /data, or reset existing Panel configuration.
