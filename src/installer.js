@@ -640,7 +640,10 @@ fi
 echo TOYIN_VPS_MEMORY_MB=\${TOYIN_VPS_MEMORY_MB:-0}
 echo TOYIN_VPS_DISK_GB=\${TOYIN_VPS_DISK_GB:-0}
 echo TOYIN_VPS_CPU_COUNT=\${TOYIN_VPS_CPU_COUNT:-0}
+awk '/MemTotal/{print "GUEST_RAM_MB=" int($2/1024)}' /proc/meminfo 2>/dev/null || echo GUEST_RAM_MB=0
 if [ -r /sys/fs/cgroup/memory.max ]; then ML=$(cat /sys/fs/cgroup/memory.max); if [ "$ML" != max ]; then echo MEMORY_LIMIT_MB=$((ML/1048576)); else echo MEMORY_LIMIT_MB=0; fi; elif [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then ML=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes); if [ "$ML" -lt 9223372036854771712 ]; then echo MEMORY_LIMIT_MB=$((ML/1048576)); else echo MEMORY_LIMIT_MB=0; fi; else echo MEMORY_LIMIT_MB=0; fi
+if [ -r /sys/fs/cgroup/cpu.max ]; then read CQ CP < /sys/fs/cgroup/cpu.max; if [ "$CQ" != max ] && [ "\${CP:-0}" -gt 0 ]; then echo CPU_QUOTA_COUNT=$(((CQ+CP-1)/CP)); else echo CPU_QUOTA_COUNT=0; fi; elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ] && [ -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]; then CQ=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us); CP=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us); if [ "$CQ" -gt 0 ] && [ "$CP" -gt 0 ]; then echo CPU_QUOTA_COUNT=$(((CQ+CP-1)/CP)); else echo CPU_QUOTA_COUNT=0; fi; else echo CPU_QUOTA_COUNT=0; fi
+echo GUEST_CPU_COUNT=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 echo SYSTEMD=$([ -d /run/systemd/system ] && echo yes || echo no)
 echo KVM=$([ -e /dev/kvm ] && echo yes || echo no)
 CGROUP_CONTROLLERS=$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null)
@@ -663,19 +666,33 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
     log('Docker/Wings capability checks did not all pass. The Panel is installed, but no node or game allocations will be created.');
     return { preflight:pre, panelUrl:c.panelUrl, nodeDomain:c.nodeDomain, nodeId:null, ssh, panelOnly:true, panelOnlyReason:'Fly Docker Engine did not pass one or more live tests: daemon startup, test container, Pterodactyl image pull, bridge networking, privileged container or CPU/memory/pids cgroups. Check dockerd Supervisor logs and Fly machine capabilities.', dockerAvailable, dockerRun, pteroYolks, dockerNetwork, dockerBridge, dockerPrivileged, cgroupAvailable, cgroupCpu, cgroupMemory, cgroupPids, wingsCandidate:false, capability };
   }
-  const flyDiskFree=Number((await exec(ssh,"df -Pm /data | awk 'NR==2{print $4}'",()=>{})).trim()||0);
+  const dataDiskRaw=await exec(ssh,"df -Pm /data | awk 'NR==2{print $2, $3, $4}'",()=>{});
+  const [dataDiskTotalMb=0,dataDiskUsedMb=0,dataDiskFreeMb=0]=dataDiskRaw.trim().split(/\s+/).map(Number);
   const configuredRamMb=Number((pre.match(/TOYIN_VPS_MEMORY_MB=(\d+)/)||[])[1]||0);
   const cgroupRamMb=Number((pre.match(/MEMORY_LIMIT_MB=(\d+)/)||[])[1]||0);
-  const allocatedRamMb=configuredRamMb||cgroupRamMb;
+  const guestRamMb=Number((pre.match(/GUEST_RAM_MB=(\d+)/)||[])[1]||0);
+  const allocatedRamMb=configuredRamMb||cgroupRamMb||guestRamMb;
+  const ramSource=configuredRamMb?'TOYIN Cloud machine allocation':cgroupRamMb?'Linux cgroup limit':'guest-visible MemTotal fallback';
   const ramMb=Math.max(0,allocatedRamMb-512);
-  const diskMb=Math.max(0,flyDiskFree-1024);
+  const configuredDiskGb=Number((pre.match(/TOYIN_VPS_DISK_GB=(\d+)/)||[])[1]||0);
+  const dataDiskCapacityMb=configuredDiskGb>0?configuredDiskGb*1024:dataDiskTotalMb;
+  const diskMb=Math.max(0,dataDiskCapacityMb-1024);
+  const configuredCpu=Number((pre.match(/TOYIN_VPS_CPU_COUNT=(\d+)/)||[])[1]||0);
+  const quotaCpu=Number((pre.match(/CPU_QUOTA_COUNT=(\d+)/)||[])[1]||0);
+  const guestCpu=Number((pre.match(/GUEST_CPU_COUNT=(\d+)/)||[])[1]||1);
+  const cpuCount=configuredCpu||quotaCpu||guestCpu;
+  log(`TOYIN CLOUD resource probe: CPU ${cpuCount}; RAM ${allocatedRamMb} MB (${ramSource}); /data capacity ${dataDiskCapacityMb} MB, used ${dataDiskUsedMb} MB, free ${dataDiskFreeMb} MB.`);
   if(!allocatedRamMb){
-    log('Docker passed, but this older Fly image does not expose its allocated RAM safely. Recreate the machine from the updated M•Toyin Cloud image before enabling Wings.');
-    return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Allocated Fly RAM could not be verified. Recreate the machine using the updated Cloud image.',wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
+    log('Docker passed, but no guest-visible or configured RAM value could be read. Wings cannot be safely sized.');
+    return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'RAM capacity could not be detected from Cloud settings, cgroups, or /proc/meminfo.',wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
+  }
+  if(dataDiskCapacityMb<=0){
+    log('Docker passed, but /data capacity could not be read. Refusing to substitute free space or the ephemeral root filesystem as the persistent node disk.');
+    return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Persistent /data filesystem capacity could not be detected.',wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
   }
   if(ramMb<256||diskMb<1024){
-    log(`Docker passed, but available resources are too low for a safe Wings node (RAM ${ramMb} MB; /data free after reserve ${diskMb} MB).`);
-    return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:`Insufficient resources for Wings: ${ramMb} MB usable RAM and ${diskMb} MB usable /data disk.`,wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
+    log(`Docker passed, but total resources are too low for a safe Wings node (RAM ${ramMb} MB after reserve; /data capacity ${diskMb} MB after reserve; /data used ${dataDiskUsedMb} MB, free ${dataDiskFreeMb} MB).`);
+    return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:`Insufficient resources for Wings: ${ramMb} MB usable RAM and ${diskMb} MB usable persistent /data capacity.`,wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
   }
 
   log('Docker checks passed. Creating a persistent Wings node and importing supported eggs…');
@@ -895,7 +912,7 @@ async function provision(c, log, existingSsh) {
   await checkDns(c.panelDomain,c.host,log);
   const ssh=requireAuthenticatedSSH(existingSsh);
   try {
-    const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); echo DATA_MOUNT=$(mountpoint -q /data && echo yes || echo no); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; echo TOYIN_VPS_GAME_PORTS=\"$TOYIN_VPS_GAME_PORTS\"; systemd-detect-virt || true; uname -m",log);
+    const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); echo DATA_MOUNT=$(mountpoint -q /data && echo yes || echo no); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_TOTAL_MB=\"$2, \"DISK_USED_MB=\"$3, \"DISK_FREE_MB=\"$4}'; df -Pm /data 2>/dev/null | awk 'NR==2{print \"DATA_DISK_TOTAL_MB=\"$2, \"DATA_DISK_USED_MB=\"$3, \"DATA_DISK_FREE_MB=\"$4}' || true; awk '/MemTotal/{print \"RAM_KB=\"$2; print \"GUEST_RAM_MB=\"int($2/1024)}' /proc/meminfo; echo TOYIN_VPS_MEMORY_MB=\"$TOYIN_VPS_MEMORY_MB\"; echo TOYIN_VPS_DISK_GB=\"$TOYIN_VPS_DISK_GB\"; echo TOYIN_VPS_CPU_COUNT=\"$TOYIN_VPS_CPU_COUNT\"; echo TOYIN_VPS_GAME_PORTS=\"$TOYIN_VPS_GAME_PORTS\"; systemd-detect-virt || true; uname -m",log);
     if(!/(OS=ubuntu VERSION=(22\.04|24\.04|26\.04)|OS=debian VERSION=(12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 22.04/24.04/26.04 or Debian 12/13.');
     if(!pre.includes('UID=0')) throw new Error('SSH user must have root privileges.');
     if(pre.includes('FLY_MACHINE=yes') || pre.includes('SYSTEMD_BOOTED=no')) {
@@ -903,10 +920,10 @@ async function provision(c, log, existingSsh) {
       return await provisionFlyPanel(c, ssh, pre, log);
     }
     await checkDns(c.nodeDomain,c.host,log);
-    const disk=Number((pre.match(/DISK_MB=(\d+)/)||[])[1]||0), ram=Number((pre.match(/RAM_KB=(\d+)/)||[])[1]||0);
+    const diskTotal=Number((pre.match(/DISK_TOTAL_MB=(\d+)/)||[])[1]||0), diskUsed=Number((pre.match(/DISK_USED_MB=(\d+)/)||[])[1]||0), diskFree=Number((pre.match(/DISK_FREE_MB=(\d+)/)||[])[1]||0), ram=Number((pre.match(/RAM_KB=(\d+)/)||[])[1]||0);
     // Do not reject a VPS solely because of RAM or free-disk size. Attempt installation
     // and let individual package/service steps report genuine capacity failures.
-    if (disk < 12000) log(`⚠️ Low free disk detected (${disk} MB). Installation will still be attempted; it may fail if the filesystem fills up.`);
+    if (diskTotal < 12000) log(`⚠️ Small root filesystem capacity (${diskTotal} MB total; ${diskUsed} MB used; ${diskFree} MB free). Installation will still be attempted; it may fail if the filesystem fills up.`);
     if (ram < 1800000) log(`⚠️ Low RAM detected (${Math.floor(ram / 1024)} MB). Installation will still be attempted; performance may be limited.`);
     log('Resource minimum checks disabled. Installing system packages and preparing MariaDB, Redis, PHP, Nginx, Composer and Docker…');
     const install=`set -Eeuo pipefail
@@ -1063,8 +1080,9 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
     const nativeCgroupRamMb=Number((pre.match(/MEMORY_LIMIT_MB=(\d+)/)||[])[1]||0);
     const nativeTotalRamMb=nativeCgroupRamMb||Math.floor(Number((pre.match(/RAM_KB=(\d+)/)||[])[1]||0)/1024);
     const nativeRamMb=Math.max(0,nativeTotalRamMb-512);
-    const nativeDiskMb=Math.max(0,Number((pre.match(/DISK_MB=(\d+)/)||[])[1]||0)-2048);
-    if(nativeRamMb<256||nativeDiskMb<1024){log(`Docker passed, but resources are too low for a Wings node (RAM ${nativeRamMb} MB; disk ${nativeDiskMb} MB after reserve).`);return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:`Insufficient resources for Wings: ${nativeRamMb} MB usable RAM and ${nativeDiskMb} MB usable disk.`,wingsCandidate:true,capability:nativeCapability};}
+    const nativeDiskTotalMb=Number((pre.match(/DISK_TOTAL_MB=(\d+)/)||[])[1]||0);
+    const nativeDiskMb=Math.max(0,nativeDiskTotalMb-2048);
+    if(nativeRamMb<256||nativeDiskMb<1024){log(`Docker passed, but resources are too low for a Wings node (RAM ${nativeRamMb} MB; total disk ${nativeDiskTotalMb} MB, usable ${nativeDiskMb} MB after reserve).`);return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:`Insufficient resources for Wings: ${nativeRamMb} MB usable RAM and ${nativeDiskMb} MB usable disk.`,wingsCandidate:true,capability:nativeCapability};}
     log('Docker and cgroup checks passed. Installing Wings…');
     const wings=`set -Eeuo pipefail
 mkdir -p /etc/pterodactyl
