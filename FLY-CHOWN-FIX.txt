@@ -1,0 +1,5 @@
+Toyin Installer Fly Machine chown fix
+
+Fixed the fresh-machine Panel preparation step to create /var/lib/pterodactyl/volumes and /var/log/pterodactyl (including Wings logs) before applying ownership. Previously, chown failed on a new Fly Machine because those directories did not exist.
+
+This fixes the reported missing-directory error only. It does not prove Docker or Wings can run on Fly.io; the existing capability checks still gate Wings installation.
