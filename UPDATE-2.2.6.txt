@@ -1,0 +1,12 @@
+TOYIN PTERODACTYL INSTALLER 2.2.6
+
+- Uses the existing SSH authorization only; no Fly.io API token/account linking.
+- Reads TOYIN Cloud RAM, disk and CPU allocation environment values when available.
+- Falls back to cgroup limits and guest-visible memory/CPU information where needed.
+- Distinguishes persistent /data total capacity, used space and free space.
+- Uses total persistent filesystem capacity minus a safety reserve for Pterodactyl node disk allocation; does not use free space as the node disk limit.
+- Conventional VPS disk sizing also uses total filesystem capacity, with used/free reported separately.
+- Keeps the optional/non-blocking queue behaviour from 2.2.5.
+- Does not modify the M•Toyin Cloud workflow.
+
+Validation: npm run check.
