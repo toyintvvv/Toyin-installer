@@ -179,8 +179,17 @@ function exec(conn, command, onLine=()=>{}) {
   });
 }
 
-function getAllocationRanges(flyProfile=false, remoteFlyPorts='') {
-  if(flyProfile){const ports=String(process.env.FLY_ALLOCATION_PORTS||remoteFlyPorts||process.env.GAME_PORTS||'19132,25565,27015').split(',').map(x=>Number(x.trim()));if(!ports.length||ports.some(p=>!Number.isInteger(p)||p<1025||p>65535)||new Set(ports).size!==ports.length||ports.length>3)throw new Error('This Fly profile supports at most three unique explicitly mapped game allocation ports. Check the Cloud machine port metadata or optional FLY_ALLOCATION_PORTS override.');return ports.map(p=>({start:p,end:p,text:String(p)}));}
+function getAllocationRanges(flyProfile=false, remoteFlyPorts='', requestedFlyPorts='') {
+  if(flyProfile){
+    // Never invent allocations for ports that Fly does not expose. Use the
+    // ports explicitly supplied during the bot flow, Cloud metadata, or an
+    // operator environment override, in that order.
+    const raw=String(requestedFlyPorts||process.env.FLY_ALLOCATION_PORTS||remoteFlyPorts||process.env.GAME_PORTS||'').trim();
+    if(!raw) throw new Error('No Fly game/allocation ports were supplied. Enter the ports already mapped in M•TOYIN CLOUD (comma-separated), or set FLY_ALLOCATION_PORTS on the bot. The installer will not create unreachable fake allocations.');
+    const ports=raw.split(',').map(x=>Number(x.trim()));
+    if(!ports.length||ports.some(p=>!Number.isInteger(p)||p<1025||p>65535)||new Set(ports).size!==ports.length||ports.length>100)throw new Error('Enter 1–100 unique mapped Fly allocation ports (1025–65535), comma-separated.');
+    return ports.sort((a,b)=>a-b).map(p=>({start:p,end:p,text:String(p)}));
+  }
   const legacyStart=process.env.DEFAULT_ALLOCATION_START, legacyEnd=process.env.DEFAULT_ALLOCATION_END;
   const raw=(legacyStart||legacyEnd)?`${legacyStart||3000}-${legacyEnd||legacyStart||3900}`:(process.env.DEFAULT_ALLOCATION_RANGES||'3000-3900,19132-19133,2456-2458,25565,27015-27030,28015-28016,7777-7780');
   const ranges=raw.split(',').map(x=>x.trim()).filter(Boolean).map(x=>{const m=x.match(/^(\d+)(?:-(\d+))?$/);if(!m)throw new Error(`Invalid allocation range: ${x}`);const start=Number(m[1]),end=Number(m[2]||m[1]);if(!Number.isInteger(start)||!Number.isInteger(end)||start<1025||end>65535||end<start||end-start>999)throw new Error(`Invalid allocation range: ${x}`);return {start,end,text:start===end?String(start):`${start}-${end}`};});
@@ -247,6 +256,7 @@ function missingAllocationSpecs(ranges, existingPorts) {
   return missing;
 }
 async function provisionFlyPanel(c, ssh, pre, log) {
+  if (net.isIP(c.nodeDomain) || c.nodeDomain === c.panelDomain) throw new Error('Fly Wings requires its own separate DNS hostname (for example node.example.com), different from the Panel hostname, so HTTPS can be routed to the Wings reverse proxy.');
   if(!pre.includes('DATA_MOUNT=yes')) throw new Error('Persistent /data volume is not mounted. Refusing to install the Panel or Docker data on ephemeral storage. Attach a persistent Fly volume at /data and retry.');
   await checkDns(c.nodeDomain,c.host,log);
   log('Detected a Fly Machine. Preparing the Ubuntu 22.04/24.04 runtime without relying on systemd…');
@@ -473,21 +483,23 @@ supervisorctl status pteroq | grep RUNNING
   const certBootstrap=`set -Eeuo pipefail
 mkdir -p /data/nginx /data/cron /data/supervisor
 cat >/data/nginx/pterodactyl-acme.conf <<'ACME'
-server { listen 80 default_server; server_name ${c.panelDomain} ${c.nodeDomain}; root /var/www/pterodactyl/public; location ^~ /.well-known/acme-challenge/ { try_files $uri =404; } location / { try_files $uri $uri/ /index.php?$query_string; } location ~ \\.php$ { fastcgi_pass unix:/run/php/php8.3-fpm.sock; include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; } }
+server { listen 80 default_server; server_name ${c.panelDomain} ${c.nodeDomain}; root /var/www/pterodactyl/public; location ^~ /.well-known/acme-challenge/ { try_files $uri =404; } location / { return 301 https://$host$request_uri; } }
 ACME
 ln -sfn /data/nginx/pterodactyl-acme.conf /etc/nginx/sites-enabled/pterodactyl.conf
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
 supervisorctl restart nginx php-fpm
-if [ -n ${q(certArgs)} ] && certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.panelDomain)} ${certArgs}; then
-  echo TOYIN_TLS_STATUS=LETSENCRYPT
+if [ -n ${q(certArgs)} ]; then
+  certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.panelDomain)} -d ${q(c.panelDomain)}
+  if [ '${c.nodeDomain}' != '${c.panelDomain}' ]; then
+    certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.nodeDomain)} -d ${q(c.nodeDomain)}
+  fi
 else
-  echo '⚠️ Let’s Encrypt failed (DNS/port 80/rate limit). Creating a self-signed fallback; browsers will show a certificate warning until public ACME succeeds.'
-  mkdir -p /etc/letsencrypt/live/${c.panelDomain}
-  openssl req -x509 -nodes -newkey rsa:2048 -days 30 -keyout /etc/letsencrypt/live/${c.panelDomain}/privkey.pem -out /etc/letsencrypt/live/${c.panelDomain}/fullchain.pem -subj '/CN=${c.panelDomain}' -addext 'subjectAltName=DNS:${c.panelDomain},DNS:${c.nodeDomain}'
-  chmod 600 /etc/letsencrypt/live/${c.panelDomain}/privkey.pem
-  echo TOYIN_TLS_STATUS=SELF_SIGNED
+  echo 'A public DNS hostname is required for trusted Wings HTTPS.'; exit 31
 fi
+test -s /etc/letsencrypt/live/${c.panelDomain}/fullchain.pem
+test -s /etc/letsencrypt/live/${c.nodeDomain}/fullchain.pem
+echo TOYIN_TLS_STATUS=LETSENCRYPT_SEPARATE_CERTIFICATES
 `;
   const tlsResult=await exec(ssh,`bash -lc ${q(certBootstrap)}`,log);
   if(tlsResult.includes('TOYIN_TLS_STATUS=SELF_SIGNED')) log('TLS status: SELF-SIGNED fallback only; HTTPS is encrypted but not publicly trusted. Fix DNS and inbound port 80, then rerun certbot.');
@@ -508,8 +520,8 @@ server {
 }
 server {
  listen 443 ssl; server_name ${c.nodeDomain};
- ssl_certificate /etc/letsencrypt/live/${c.panelDomain}/fullchain.pem;
- ssl_certificate_key /etc/letsencrypt/live/${c.panelDomain}/privkey.pem;
+ ssl_certificate /etc/letsencrypt/live/${c.nodeDomain}/fullchain.pem;
+ ssl_certificate_key /etc/letsencrypt/live/${c.nodeDomain}/privkey.pem;
  ssl_protocols TLSv1.2 TLSv1.3; client_max_body_size 100m;
  location / { proxy_pass http://127.0.0.1:8080; proxy_http_version 1.1; proxy_set_header Host $host; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto https; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_buffering off; proxy_request_buffering off; proxy_read_timeout 3600s; }
 }
@@ -638,29 +650,47 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   if(!/^ptla_[A-Za-z0-9]+$/.test(apiToken)) throw new Error('Could not create a restricted Pterodactyl Application API key for node setup.');
   const apiBase={url:`${c.panelScheme}://127.0.0.1`,hostHeader:c.panelDomain,servername:c.panelScheme==='https'?c.panelDomain:undefined};
   const locationList=await panelGetAll(apiBase,apiToken,'/locations');
-  let location=locationList.map(x=>x.attributes||{}).find(x=>x.short==='toyin') || locationList.map(x=>x.attributes||{})[0];
-  if(!location){const created=await panelRequest(apiBase,apiToken,'POST','/locations',{short:'toyin',long:'Toyin Cloud'});location=created?.attributes||{};}
-  const locationId=location.id;
-  if(!locationId) throw new Error('Panel API did not return the new node location ID.');
-  const nodeName=process.env.DEFAULT_NODE_NAME||'Toyin-Fly-Node';
+  // On a fresh Panel database, the first location must be ID 1. Reuse ID 1 if
+  // already present; otherwise create the first location before creating Node-1.
+  let location=locationList.map(x=>x.attributes||{}).find(x=>Number(x.id)===1)
+    || locationList.map(x=>x.attributes||{}).find(x=>x.short==='toyin');
+  if(!location && locationList.length===0){
+    const created=await panelRequest(apiBase,apiToken,'POST','/locations',{short:'toyin',long:'Toyin Cloud'});
+    location=created?.attributes||{};
+  }
+  if(!location) throw new Error('Could not establish the required first Panel location (ID 1). Existing locations were found but none is ID 1; refusing to silently attach Node-1 to the wrong location.');
+  const locationId=Number(location.id);
+  if(locationId!==1) throw new Error(`Expected the first Panel location ID 1, but found ${locationId}.`);
+  log(`Verified Panel location ID ${locationId} (${location.short||'existing'}).`);
+  const nodeName='Node-1';
   const nodeList=await panelGetAll(apiBase,apiToken,'/nodes');
   let nodeAttributes=nodeList.map(x=>x.attributes||{}).find(x=>x.fqdn===c.nodeDomain) || nodeList.map(x=>x.attributes||{}).find(x=>x.name===nodeName);
-  if(!nodeAttributes){const created=await panelRequest(apiBase,apiToken,'POST','/nodes',{
-    name:nodeName,description:'Provisioned by M•Toyin Installer Bot',location_id:locationId,
+  const nodePayload={
+    name:nodeName,description:'Automatically provisioned by M•Toyin Installer Bot for Fly Machines',location_id:locationId,
     fqdn:c.nodeDomain,scheme:c.nodeScheme,behind_proxy:c.nodeScheme==='https',maintenance_mode:false,
     memory:ramMb,memory_overallocate:0,disk:diskMb,disk_overallocate:0,upload_size:100,
     daemon_listen:443,daemon_sftp:2022,daemon_base:'/data/wings/volumes'
-  }); nodeAttributes=created?.attributes||{};}
+  };
+  if(!nodeAttributes){const created=await panelRequest(apiBase,apiToken,'POST','/nodes',nodePayload);nodeAttributes=created?.attributes||{};}
+  else {
+    const changed=await panelRequest(apiBase,apiToken,'PATCH',`/nodes/${nodeAttributes.id}`,nodePayload);
+    nodeAttributes=changed?.attributes||nodeAttributes;
+  }
   const nodeId=nodeAttributes.id;
   if(!nodeId) throw new Error('Panel API did not return a Wings node ID.');
   const remoteFlyPorts=(pre.match(/TOYIN_VPS_GAME_PORTS=([0-9,]+)/)||[])[1]||'';
-  const allocationRanges=getAllocationRanges(true,remoteFlyPorts);
+  const allocationRanges=getAllocationRanges(true,remoteFlyPorts,c.gamePorts||'');
   const publicIp=await getInboundIPv4(c.host);
   const currentAllocations=await panelGetAll(apiBase,apiToken,`/nodes/${nodeId}/allocations`);
   const existingPorts=new Set(currentAllocations.filter(x=>(x.attributes||{}).ip===publicIp).map(x=>String((x.attributes||{}).port)));
   const missingPorts=missingAllocationSpecs(allocationRanges,existingPorts);
   for(let i=0;i<missingPorts.length;i+=100) await panelRequest(apiBase,apiToken,'POST',`/nodes/${nodeId}/allocations`,{ip:publicIp,ports:missingPorts.slice(i,i+100)});
-  log(`Node ${nodeId} created with explicitly mapped Fly TCP/UDP ports ${allocationRanges.map(r=>r.text).join(', ')}. Installing Wings…`);
+  const verifiedAllocations=await panelGetAll(apiBase,apiToken,`/nodes/${nodeId}/allocations`);
+  const usableAllocations=verifiedAllocations.map(x=>x.attributes||{}).filter(x=>x.ip===publicIp && x.port && !x.assigned);
+  const usablePorts=new Set(usableAllocations.map(a=>Number(a.port)));
+  const missingUsable=allocationRanges.map(r=>r.start).filter(port=>!usablePorts.has(port));
+  if(missingUsable.length) throw new Error(`Node-1 allocations are incomplete on ${publicIp}. Missing free ports: ${missingUsable.join(', ')}. Check whether those ports are already assigned or whether Fly exposes them.`);
+  log(`Verified location ID 1, Node-1 (node ID ${nodeId}), and ${usableAllocations.length} free allocation(s) on ${publicIp}: ${allocationRanges.map(r=>r.text).join(', ')}. These must match Fly Cloud's externally mapped ports. Installing Wings…`);
 
   const wingsInstall=`set -Eeuo pipefail
 mkdir -p /etc/pterodactyl /data/wings/volumes /data/wings/logs /data/wings/archives /data/wings/backups /data/wings/tmp
@@ -684,6 +714,7 @@ python3 - <<'PYCFG'
 import yaml
 p='/etc/pterodactyl/config.yml'
 with open(p) as f: d=yaml.safe_load(f)
+d['remote']='${c.panelUrl}'
 d.setdefault('api',{}).setdefault('ssl',{})['enabled']=False
 d['api']['host']='0.0.0.0'
 d['api']['port']=8080  # Nginx accepts public HTTPS on 443 and proxies internally to Wings 8080
@@ -751,9 +782,14 @@ case "$WINGS_LOCAL" in 200|401|403|404) echo "WINGS_LOCAL_API=$WINGS_LOCAL";; *)
     const skipped=Number((eggResult.match(/SKIPPED=(\d+)/)||[])[1]||0);
     const failed=Number((eggResult.match(/FAILED=(\d+)/)||[])[1]||0);
     const imageCount=Number((eggResult.match(/IMAGES=(\d+)/)||[])[1]||0);
-    if(imported===0) throw new Error(`No official eggs were imported (skipped ${skipped}, failed ${failed}).`);
-    log(`Official catalog: ${catalogTotal} valid JSON files; ${imported} eggs imported; ${imageCount} Docker image references registered; ${skipped} skipped; ${failed} failed.`);
-  } catch (eggError) { log(`⚠️ Official egg repository import was skipped: ${String(eggError.message||eggError).slice(0,180)}`); }
+    const botsEggCount=Number((eggResult.match(/BOTS_EGGS=(\d+)/)||[])[1]||0);
+    if(botsEggCount!==2) throw new Error(`Bots nest verification failed: expected Python Engine and NODE JS, found ${botsEggCount}.`);
+    if(imported===0 && skipped===0) throw new Error(`No official eggs were imported (skipped ${skipped}, failed ${failed}).`);
+    log(`Official catalog: ${catalogTotal} valid JSON files; ${imported} new eggs imported; ${imageCount} Docker image references registered; ${skipped} already-present/unsupported; ${failed} failed. Bots nest verified: Python Engine + NODE JS.`);
+    log('Pre-pulling the default Bots runtime images (Python 3.13 and Node.js 24)…');
+    await exec(ssh,`docker pull ghcr.io/ptero-eggs/yolks:python_3.13 && docker pull ghcr.io/ptero-eggs/yolks:nodejs_24`,log);
+    log('Python 3.13 and Node.js 24 runtime images are available in Docker.');
+  } catch (eggError) { throw new Error(`Official egg import failed: ${String(eggError.message||eggError).slice(0,500)}`); }
   const apiCheck=await panelRequest(apiBase,apiToken,'GET',`/nodes/${nodeId}`,null);
   if(Number(apiCheck?.attributes?.id)!==Number(nodeId)) throw new Error('Panel API could not verify the created Wings node.');
   const wingsCheck=await exec(ssh,"supervisorctl status wings && ss -ltn | grep ':8080 ' && docker info --format 'Docker={{.ServerVersion}} Cgroup={{.CgroupVersion}}'",()=>{});
@@ -763,8 +799,8 @@ case "$WINGS_LOCAL" in 200|401|403|404) echo "WINGS_LOCAL_API=$WINGS_LOCAL";; *)
   const keyIdentifier=apiToken.slice(0,16);
   const deleteKeyPhp=`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); Pterodactyl\\Models\\ApiKey::where('identifier', ${JSON.stringify(keyIdentifier)})->delete();`;
   await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${Buffer.from(deleteKeyPhp).toString('base64')}'));`)}`,()=>{});
-  log(`Verified Panel API node ${nodeId}, Wings supervisor service, Docker daemon and imported ${imported} catalog eggs.`);
-  return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId,nodeName,wingsServiceManager:'Supervisor',ssh,panelOnly:false,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,cgroupCpu,cgroupMemory,cgroupPids,wingsCandidate:true,eggsImported:imported,allocationRanges:allocationRanges.map(r=>r.text),capability};
+  log(`Verified Panel location ID 1, Node-1 (ID ${nodeId}), ${usableAllocations.length} unassigned allocations, Wings Supervisor service, Docker daemon and ${imported} imported catalog eggs. The node is configured for server creation; external SFTP/game-port reachability still requires live Fly ingress testing.`);
+  return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,locationId:1,nodeId,nodeName,wingsServiceManager:'Supervisor',ssh,panelOnly:false,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,cgroupCpu,cgroupMemory,cgroupPids,wingsCandidate:true,eggsImported:imported,allocationCount:usableAllocations.length,allocationRanges:allocationRanges.map(r=>r.text),capability};
 }
 
 
@@ -821,7 +857,7 @@ async function provision(c, log, existingSsh) {
   await checkDns(c.panelDomain,c.host,log);
   const ssh=requireAuthenticatedSSH(existingSsh);
   try {
-    const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); echo DATA_MOUNT=$(mountpoint -q /data && echo yes || echo no); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; systemd-detect-virt || true; uname -m",log);
+    const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); echo DATA_MOUNT=$(mountpoint -q /data && echo yes || echo no); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; echo TOYIN_VPS_GAME_PORTS=\"$TOYIN_VPS_GAME_PORTS\"; systemd-detect-virt || true; uname -m",log);
     if(!/(OS=ubuntu VERSION=(22\.04|24\.04|26\.04)|OS=debian VERSION=(12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 22.04/24.04/26.04 or Debian 12/13.');
     if(!pre.includes('UID=0')) throw new Error('SSH user must have root privileges.');
     if(pre.includes('FLY_MACHINE=yes') || pre.includes('SYSTEMD_BOOTED=no')) {

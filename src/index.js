@@ -39,7 +39,7 @@ async function gate(ctx){
 }
 bot.action('verify_join',async ctx=>{await ctx.answerCbQuery();if(await joined(ctx))await say(ctx,'✅ Membership verified. Send /start.');else await say(ctx,'You have not joined all required channels yet.');});
 bot.start(async ctx=>{
- const caption=`${process.env.BOT_NAME||'TOYIN PANEL INSTALLER'}\n\nInstall Pterodactyl or Pelican on a supported Ubuntu/Debian VPS.`;
+ const caption=`${process.env.BOT_NAME||'TOYIN PANEL INSTALLER'}\n\nInstall Pterodactyl or Pelican on a supported Ubuntu/Debian VPS. Fly Machines use the Supervisor-based Wings profile and require a separate Wings hostname plus explicit externally mapped allocation ports.`;
  if(process.env.BOT_VIDEO) await ctx.replyWithVideo(process.env.BOT_VIDEO,{caption}); else await say(ctx,caption);
  if(await gate(ctx)) await say(ctx,'Choose an action:',Markup.keyboard([['🚀 Install Panel'],['📚 Help']]).resize());
 });
@@ -47,9 +47,9 @@ bot.hears('🔐 Authorize VPS',async ctx=>{if(!await gate(ctx))return;await clos
 bot.hears('📚 Help',async ctx=>{if(await gate(ctx))await say(ctx,'Press Install Panel, enter VPS SSH details, and the bot will reuse that one authenticated connection for the complete installation. SSH authorization retries for up to 60 seconds.\n\nRequirements: supported Ubuntu/Debian, root SSH access, and Docker-capable virtualization. Enter separate Panel and Wings domains, or use /skip at both prompts to use the VPS public IP over HTTP. Ports 80/443/2022 and selected game allocations must be reachable; conventional VPS nodes also need 8080/tcp reachable, while the Fly profile proxies public 443 to internal Wings 8080. Fly Machines have only three explicitly mapped game ports in this profile; use a conventional VPS for broad egg/game port coverage.');});
 bot.hears('🚀 Install Panel',async ctx=>{if(!await gate(ctx))return;await closeSession(ctx.from.id);sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'🔐 VPS connection\nEnter your VPS public IPv4 address:');});
 bot.action(/^panel_(ptero|pelican)$/,async ctx=>{await ctx.answerCbQuery();const s=sessions.get(ctx.from.id);if(!s||s.step!=='panelType')return;s.data.panelType=ctx.match[1];s.step='panelDomain';await say(ctx,prompts.panelDomain);});
-const prompts={panelType:'Choose what to install on your authorized VPS:',panelDomain:'STEP 1/2 — Enter the PANEL domain (or VPS public IP). This is the website address users open. Send /skip to use the VPS IP: ',nodeDomain:'STEP 2/2 — Enter the WINGS domain/subdomain (or VPS public IP). This is a separate node/daemon address and does NOT have to match the Panel address. Send /skip to use the VPS IP: ',adminEmail:'Enter the Panel administrator email address (example: owoolaseun9@gmail.com):',adminUsername:'Enter Panel admin username:',adminPassword:'Enter Panel admin password:',confirmPassword:'Confirm the Panel admin password:'};
+const prompts={panelType:'Choose what to install on your authorized VPS:',panelDomain:'STEP 1/2 — Enter the PANEL domain (or VPS public IP). This is the website address users open. Send /skip to use the VPS IP: ',nodeDomain:'STEP 2/2 — Enter the WINGS domain/subdomain (for example node.example.com). It must be a separate DNS hostname for HTTPS and will be used for the Wings API. Send /skip only for a conventional VPS using its public IP: ',gamePorts:'FLY ALLOCATION SETUP — Enter the comma-separated game ports already exposed/mapped for this Fly machine in M•TOYIN CLOUD (example: 25565,19132). These become Node-1 allocations. Do not enter ports that Cloud has not mapped. Send /skip only if the machine supplies TOYIN_VPS_GAME_PORTS automatically: ',adminEmail:'Enter the Panel administrator email address (example: owoolaseun9@gmail.com):',adminUsername:'Enter Panel admin username:',adminPassword:'Enter Panel admin password:',confirmPassword:'Confirm the Panel admin password:'};
 function isValidAdminEmail(input){const email=String(input||'').trim().toLowerCase();if(email.length>254||/\s/.test(email))return false;const parts=email.split('@');if(parts.length!==2)return false;const [local,domain]=parts;if(!local||local.length>64||!domain||domain.length>253||local.startsWith('.')||local.endsWith('.')||local.includes('..'))return false;if(!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local))return false;const labels=domain.split('.');return labels.length>=2&&labels.every(label=>label.length>=1&&label.length<=63&&/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label))&&/^[a-z]{2,63}$/i.test(labels.at(-1));}
-const fields=['panelDomain','nodeDomain','adminEmail','adminUsername','adminPassword','confirmPassword'];
+const fields=['panelDomain','nodeDomain','gamePorts','adminEmail','adminUsername','adminPassword','confirmPassword'];
 
 function createLiveLog(ctx, chatId, messageId) {
  const lines=[]; let timer=null; let pending=Promise.resolve(); let finished=false;
@@ -92,6 +92,15 @@ bot.on('text',async ctx=>{
  if(step==='authPort'){const n=value==='/skip'?2222:Number(value);if(!Number.isInteger(n)||n<1||n>65535){await say(ctx,'Enter a valid SSH port: 2222 for your Fly machine or 22 for a standard VPS.');return;}s.data.port=n;s.step='authUsername';await say(ctx,'Enter SSH USERNAME (root):');return;}
  if(step==='authUsername'){s.data.username=value;s.step='authPassword';await say(ctx,'Enter SSH PASSWORD for this VPS. It is used only for this live connection and is not saved.');return;}
  if(step==='authPassword'){s.data.password=value;const status=await say(ctx,'🔐 Connecting to VPS…');try{s.ssh=await connectSSH(s.data,line=>{console.log(`[VPS-AUTH ${new Date().toISOString()}] ${line}`);return ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`🔐 VPS authorization\n${line}`).catch(e=>console.error('[VPS-AUTH] Telegram status update failed:',e?.message||e));});delete s.data.password;s.step='panelType';await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,'✅ VPS SSH authentication successful.\n\nThis SAME connection will be used for the entire installation. Choose:',Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));}catch(e){await closeSession(id);await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`❌ VPS authorization failed\n${String(e.message||e).slice(0,1200)}\n\nPress 🚀 Install Panel to try again.`).catch(()=>{});}return;}
+ if(step==='gamePorts'){
+  if(value==='/skip') s.data.gamePorts='';
+  else {
+   const ports=value.split(',').map(x=>Number(x.trim()));
+   if(!ports.length||ports.length>100||ports.some(p=>!Number.isInteger(p)||p<1025||p>65535)||new Set(ports).size!==ports.length){await say(ctx,'Invalid port list. Enter 1–100 unique ports between 1025 and 65535, separated by commas, or /skip if Cloud injects TOYIN_VPS_GAME_PORTS.');return;}
+   s.data.gamePorts=ports.join(',');
+  }
+  s.step='adminEmail'; await say(ctx,prompts.adminEmail); return;
+ }
  if(step==='adminEmail'){const email=value.trim().toLowerCase();if(!isValidAdminEmail(email)){await say(ctx,'That email does not look valid. Enter the complete address, for example owoolaseun9@gmail.com.');return;}s.data.adminEmail=email;s.step='adminUsername';await say(ctx,prompts.adminUsername);return;}
  if(step==='password')s.data.password=value;
  else if(step==='confirmPassword'){
@@ -119,8 +128,9 @@ bot.on('text',async ctx=>{
       : '⚠️ WINGS NOT ENABLED\nThe live Docker/Wings capability checks did not all pass. The Panel is installed, but no node, allocations or game-server hosting readiness is claimed.';
     await liveLog.finish(`✅ PTERODACTYL PANEL INSTALLED\n🌐 ${result.panelUrl}\n👤 Username: ${d.adminUsername}\n🔐 Password: (the password you entered)\n💾 Panel files and database: persistent /data\n🧩 PHP, Composer, MariaDB, Redis, Nginx and queue worker verified\n\n${wingsStatus}`);
    } else {
-    const flyNote=result.wingsServiceManager==='Supervisor'?'\n\n⚠️ Fly profile limitation: only the explicitly mapped ports 19132, 25565 and 27015 are exposed. The full egg repositories are imported, but eggs needing other or multiple ports require a conventional VPS. Fly UDP services also have networking/performance caveats.':'';
-    await liveLog.finish(`✅ PANEL AND NODE PROVISIONED\n🌐 ${result.panelUrl}\nNode: ${result.nodeName||'Node-1'} (ID ${result.nodeId})\nNode domain: ${result.nodeDomain}\nAllocations: TCP/UDP ${result.allocationRanges?.join(', ')||'not configured'}\nWings service: active (${result.wingsServiceManager||'systemd'})\nOfficial repository eggs imported: ${result.eggsImported||0}\n\n⚠️ A real game-server deployment and external Panel-to-Wings heartbeat/control test are still required before production hosting.${flyNote}`);
+    const flyNote=result.wingsServiceManager==='Supervisor'?'\n\n⚠️ Fly limitation: only the ports explicitly mapped in M•TOYIN CLOUD are reachable. Confirm each required TCP/UDP mapping in Cloud; SFTP 2022 also needs its own external mapping.':'';
+    await liveLog.finish(`✅ PANEL AND NODE PROVISIONED\n🌐 ${result.panelUrl}\nNode: ${result.nodeName||'Node-1'} (ID ${result.nodeId})\nNode domain: ${result.nodeDomain}\nAllocations: TCP/UDP ${result.allocationRanges?.join(', ')||'not configured'}\nWings service: active (${result.wingsServiceManager||'systemd'})\nOfficial repository eggs imported: ${result.eggsImported||0}
+Bots nest: Python Engine + NODE JS imported automatically\n\n⚠️ A real game-server deployment and external Panel-to-Wings heartbeat/control test are still required before production hosting.${flyNote}`);
    }
    // SSH lifecycle is owned by the session; close once in finally.
   }catch(e){

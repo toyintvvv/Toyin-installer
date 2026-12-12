@@ -60,6 +60,61 @@ foreach ($files as $file) {
         $nestPart = in_array($top, ['games', 'generic', 'applications'], true) ? ($parts[1] ?? ucfirst($top)) : ($parts[0] ?? 'Other');
         $nestName = ucfirst(str_replace(['_', '-'], ' ', $nestPart));
         if ($nestName === '') $nestName = 'Other';
+        // Keep the two general-purpose bot runtimes together in the user's Bots nest.
+        // These are official generic-eggs definitions; only their Panel display names change.
+        if ($top === 'generic' && strtolower((string)($parts[1] ?? '')) === 'python') {
+            $nestName = 'Bots';
+            $name = 'Python Engine';
+        } elseif ($top === 'generic' && strtolower((string)($parts[1] ?? '')) === 'nodejs') {
+            $nestName = 'Bots';
+            $name = 'NODE JS';
+            // Prefer Node.js 24 as the default image while retaining other supported versions.
+            if (is_array($json['docker_images'] ?? null)) {
+                $imagesOrdered = $json['docker_images'];
+                uksort($imagesOrdered, function ($a, $b) {
+                    $rank = static function ($label) {
+                        if (preg_match('/nodejs\s*24/i', (string)$label)) return 0;
+                        if (preg_match('/nodejs\s*25/i', (string)$label)) return 1;
+                        return 2;
+                    };
+                    return $rank($a) <=> $rank($b);
+                });
+                $json['docker_images'] = $imagesOrdered;
+            }
+        }
+        if ($top === 'generic' && strtolower((string)($parts[1] ?? '')) === 'python' && is_array($json['docker_images'] ?? null)) {
+            $imagesOrdered = $json['docker_images'];
+            uksort($imagesOrdered, function ($a, $b) {
+                $rank = static function ($label) {
+                    if (preg_match('/python\s*3\.13/i', (string)$label)) return 0;
+                    if (preg_match('/python\s*3\.12/i', (string)$label)) return 1;
+                    return 2;
+                };
+                return $rank($a) <=> $rank($b);
+            });
+            $json['docker_images'] = $imagesOrdered;
+        }
+
+        // The first Docker image is the default in the Panel; prioritize supported bot runtimes.
+        if ($nestName === 'Bots' && $name === 'NODE JS') {
+            uksort($images, function ($a, $b) {
+                $rank = static function ($label) {
+                    if (preg_match('/nodejs\s*24/i', (string)$label)) return 0;
+                    if (preg_match('/nodejs\s*25/i', (string)$label)) return 1;
+                    return 2;
+                };
+                return $rank($a) <=> $rank($b);
+            });
+        } elseif ($nestName === 'Bots' && $name === 'Python Engine') {
+            uksort($images, function ($a, $b) {
+                $rank = static function ($label) {
+                    if (preg_match('/python\s*3\.13/i', (string)$label)) return 0;
+                    if (preg_match('/python\s*3\.12/i', (string)$label)) return 1;
+                    return 2;
+                };
+                return $rank($a) <=> $rank($b);
+            });
+        }
 
         DB::transaction(function () use ($json, $name, $author, $nestName, $images, $cfg, $scripts, &$imported, &$skipped, &$imageReferences) {
             $nest = Nest::where('name', $nestName)->first();
@@ -126,4 +181,6 @@ foreach ($files as $file) {
         fwrite(STDERR, basename($file->getPathname()) . ': ' . $e->getMessage() . "\n");
     }
 }
-echo "IMPORTED=$imported SKIPPED=$skipped FAILED=$failed IMAGES=" . count($imageReferences) . "\n";
+$botsNest = Nest::where('name', 'Bots')->first();
+$botsEggs = $botsNest ? Egg::where('nest_id', $botsNest->id)->whereIn('name', ['Python Engine', 'NODE JS'])->count() : 0;
+echo "IMPORTED=$imported SKIPPED=$skipped FAILED=$failed IMAGES=" . count($imageReferences) . " BOTS_EGGS=$botsEggs\n";
