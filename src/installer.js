@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+const sshLifecycle = new WeakMap();
+
 async function connectSSH(c, log=()=>{}) {
   const host=String(c.host||'').trim().replace(/^ssh:\/\//i,'').replace(/\/$/,'');
   const port=Number(c.port || 22);
@@ -83,7 +85,7 @@ async function connectSSH(c, log=()=>{}) {
           readyTimeout,
           tryKeyboard:true,
           keepaliveInterval:10000,
-          keepaliveCountMax:60,
+          keepaliveCountMax:3,
           agentForward:false,
           hostVerifier:key=>{
             const fp=fingerprint(key);
@@ -106,7 +108,23 @@ async function connectSSH(c, log=()=>{}) {
         // net.connect probe or second socket is used.
         client.connect(options);
       });
-      emit('SSH authentication successful; authenticated SSH client is ready.');
+      const lifecycle = { closed: false, reason: '', pending: new Set(), authenticatedAt: Date.now() };
+      sshLifecycle.set(conn, lifecycle);
+      conn.on('close', () => {
+        lifecycle.closed = true;
+        lifecycle.reason = 'The authenticated SSH connection closed unexpectedly while the installation was running.';
+        emit(`Authenticated SSH connection closed; ${lifecycle.pending.size} active command(s) will be failed. No reconnect will be attempted.`);
+        for (const rejectPending of [...lifecycle.pending]) rejectPending(new Error(lifecycle.reason));
+        lifecycle.pending.clear();
+      });
+      conn.on('error', err => {
+        lifecycle.closed = true;
+        lifecycle.reason = `Authenticated SSH connection error: ${String(err?.message || err)}`;
+        emit(lifecycle.reason);
+        for (const rejectPending of [...lifecycle.pending]) rejectPending(new Error(lifecycle.reason));
+        lifecycle.pending.clear();
+      });
+      emit('SSH authentication successful; one authenticated SSH client is now assigned to this installation session.');
       return conn;
     } catch(e) {
       if(client) { try { client.end(); } catch {} }
@@ -123,12 +141,41 @@ async function connectSSH(c, log=()=>{}) {
   throw new Error(`SSH connection to ${host}:${port} did not become ready within 60 seconds. Last error: ${lastError}. The bot used ssh2 direct connection/authentication, without a separate TCP probe.`);
 }
 function exec(conn, command, onLine=()=>{}) {
-  return new Promise((resolve,reject)=>conn.exec(command,{pty:false},(err,stream)=>{
-    if(err)return reject(err); let out='',error='';
-    stream.on('data',d=>{out+=d.toString(); d.toString().split(/\r?\n/).filter(Boolean).forEach(onLine)});
-    stream.stderr.on('data',d=>{error+=d.toString(); d.toString().split(/\r?\n/).filter(Boolean).forEach(x=>onLine(`⚠️ ${x}`))});
-    stream.on('close',code=>code===0?resolve(out):reject(new Error(`Remote command failed (${code}): ${error.slice(-1200)||out.slice(-1200)}`)));
-  }));
+  const lifecycle = sshLifecycle.get(conn);
+  if (!conn || typeof conn.exec !== 'function') {
+    return Promise.reject(new Error('Missing authenticated SSH connection. Refusing to create another connection.'));
+  }
+  if (lifecycle?.closed || conn._sock?.destroyed || conn._sock?.writable === false) {
+    return Promise.reject(new Error(lifecycle?.reason || 'The original authenticated SSH connection is no longer available. Refusing to reconnect.'));
+  }
+  return new Promise((resolve,reject)=>{
+    let settled=false, out='', error='', streamRef=null;
+    const finish=(err,value)=>{
+      if(settled)return;
+      settled=true;
+      if(lifecycle) lifecycle.pending.delete(failFromConnection);
+      if(err) reject(err); else resolve(value);
+    };
+    const failFromConnection=err=>{
+      try { streamRef?.close?.(); } catch {}
+      finish(err instanceof Error?err:new Error(String(err)));
+    };
+    if(lifecycle) lifecycle.pending.add(failFromConnection);
+    try {
+      conn.exec(command,{pty:false},(err,stream)=>{
+        if(settled)return;
+        if(err)return finish(err);
+        if(lifecycle?.closed || conn._sock?.destroyed || conn._sock?.writable===false) {
+          return finish(new Error(lifecycle?.reason || 'SSH disconnected before the remote command could start.'));
+        }
+        streamRef=stream;
+        stream.on('data',d=>{out+=d.toString();d.toString().split(/\r?\n/).filter(Boolean).forEach(onLine)});
+        stream.stderr.on('data',d=>{error+=d.toString();d.toString().split(/\r?\n/).filter(Boolean).forEach(x=>onLine(`⚠️ ${x}`))});
+        stream.once('error',e=>finish(new Error(`SSH command stream error: ${e?.message||e}`)));
+        stream.once('close',code=>code===0?finish(null,out):finish(new Error(`Remote command failed (${code}): ${error.slice(-1200)||out.slice(-1200)}`)));
+      });
+    } catch(e) { finish(e); }
+  });
 }
 
 function getAllocationRanges(flyProfile=false, remoteFlyPorts='') {
@@ -514,13 +561,13 @@ case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_PROXY=$WINGS_HTTP";; *)
 }
 
 
-
 function requireAuthenticatedSSH(ssh) {
   if (!ssh || typeof ssh.exec !== 'function') {
-    throw new Error('Missing authenticated SSH connection. Refusing to open another connection.');
+    throw new Error('The original authenticated SSH connection is missing. Refusing to open another SSH connection.');
   }
-  if (ssh._sock?.destroyed || ssh._sock?.writable === false) {
-    throw new Error('The original SSH connection has disconnected. Refusing to reconnect.');
+  const lifecycle=sshLifecycle.get(ssh);
+  if (lifecycle?.closed || ssh._sock?.destroyed || ssh._sock?.writable === false) {
+    throw new Error(lifecycle?.reason || 'The original authenticated SSH connection has disconnected. Refusing to reconnect.');
   }
   return ssh;
 }
@@ -552,7 +599,7 @@ curl -fsSI https://${c.panelDomain} | head -n 1
     if (!verify.includes('pelican')) throw new Error('Pelican stack verification did not find the expected services.');
     log('Pelican Panel stack is running. Wings is intentionally not marked complete: create the Pelican admin account, then configure a node and Wings using the Panel-generated node configuration.');
     return { panelUrl: `https://${c.panelDomain}`, panelOnly: true, panelType: 'pelican', preflight: pre, ssh };
-  } catch (e) { if(!existingSsh) ssh.end(); throw e; }
+  } catch (e) { throw e; }
 }
 
 async function provision(c, log, existingSsh) {
@@ -820,6 +867,6 @@ case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_API=$WINGS_HTTP";; *) e
     await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${Buffer.from(deleteKeyPhp).toString('base64')}'));`)}`,()=>{});
     log('Panel API, location, node, allocations, generated Wings config and Wings service verified.');
     return {preflight:pre, panelUrl:apiBase, nodeDomain:c.nodeDomain, nodeId, nodeName, wingsServiceManager:'systemd', ssh, eggsImported, allocationRanges:allocationRanges.map(r=>r.text)};
-  } catch(e) { if(!existingSsh) ssh.end(); throw e; }
+  } catch(e) { throw e; }
 }
 module.exports={provision,provisionPelican,exec,connectSSH,panelRequest};
