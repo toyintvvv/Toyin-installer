@@ -16,6 +16,7 @@ Changes in this build:
 - Preserves the single-message, three-line live progress display.
 
 Important limitations:
+- Fly Docker/Wings is an attempt gated by live tests, not a guarantee: Fly machine configuration, cgroup controllers, storage driver, network bridge/NAT and privileged-container behavior can still prevent Docker from starting or launching a Pterodactyl workload. If that happens the bot reports Panel-only and does not create a false-ready node.
 - Fly profile exposes only three game-port numbers (default 19132, 25565, 27015). The official game, generic and application egg repositories can be imported, but eggs requiring other or multiple ports may not be reachable on Fly. Use a conventional VPS with direct public port access for broad game hosting.
 - A successful install still needs a real game-server create/start/join test and external Panel-to-Wings heartbeat/control verification before production use.
 - Pelican remains on its existing official installer path; automatic Pelican Wings/node provisioning is not claimed by this update.

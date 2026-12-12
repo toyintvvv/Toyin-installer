@@ -1,0 +1,26 @@
+TOYIN INSTALLER — FLY MACHINE MODE
+
+This release adds a bootstrap path for a Fly Ubuntu 24.04 machine that has a persistent volume mounted at /data and a working Supervisor daemon.
+
+What the installer does:
+1. Detects Fly from /fly/init or FLY_APP_NAME and refuses to rely on systemd.
+2. Requires /data to be a mounted persistent volume before installing persistent services.
+3. Installs missing Panel runtime packages and Docker Engine from Ubuntu packages.
+4. Runs MariaDB, Nginx, PHP-FPM and dockerd under Supervisor; reuses already registered Supervisor programs (including Redis) instead of defining duplicate names.
+5. Stores MariaDB and Docker Engine data under /data.
+6. Installs the Pterodactyl Panel and obtains TLS for the separate Panel and node hostnames.
+7. Tests the Docker daemon, a disposable container, the official Pterodactyl Yolks image pull, Docker bridge networking/default route, privileged-container support, and CPU/memory/pids cgroups.
+8. Creates the node, configured allocations and Wings service only if every required test passes.
+
+Fly machine configuration required:
+- Persistent Fly volume mounted at /data.
+- Panel and node DNS A records must point to the machine's public IPv4.
+- Public HTTP 80 and HTTPS 443 must be routed to the guest; HTTPS 443 is used for the Panel and the Wings reverse proxy.
+- Public SSH port must route to the guest SSH daemon.
+- The configured game allocation ports must be explicitly exposed by the Fly app/machine configuration. The current default profile is limited to TCP/UDP 19132, 25565 and 27015.
+
+Important:
+- Installing Docker Engine is only an attempt. The Fly machine may still reject daemon startup, overlay storage, cgroup operations, bridge/NAT networking, privileged containers, or a Pterodactyl workload.
+- If any live Docker/Wings test fails, the installer reports Panel-only and does not create a node that it cannot verify.
+- A green Docker/Wings capability check is not a substitute for testing an actual game server. Before production use, create a disposable server in the Panel and verify install/start/stop, console, SFTP, inbound TCP/UDP connectivity, restart persistence and Panel-to-Wings communication.
+- This archive has passed static syntax and archive-integrity checks only. No live Fly deployment or game-server launch has been performed.

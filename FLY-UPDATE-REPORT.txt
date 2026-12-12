@@ -1,0 +1,27 @@
+M•TOYIN PTERODACTYL INSTALLER — FLY MACHINE UPDATE
+
+Added:
+- Fly Machine runtime bootstrap for Ubuntu 24.04 without systemd.
+- Installation of missing PHP 8.3, Composer, MariaDB, Redis, Nginx, Certbot, Supervisor and Docker Engine packages.
+- Supervisor-managed MariaDB, Nginx, PHP-FPM and dockerd processes; existing registered programs are preserved to avoid duplicate Supervisor groups.
+- Persistent MariaDB and Docker data under the required /data mount.
+- Live Docker daemon, test-container, official Pterodactyl Yolks image, bridge networking, privileged-container and CPU/memory/pids cgroup checks.
+- Clear Panel-only result when Docker/Wings requirements cannot be verified; no false node-ready status.
+- Captured dockerd Supervisor stderr tail when Docker does not start.
+
+Validation:
+- node --check src/index.js: passed
+- node --check src/installer.js: passed
+- node --check src/store.js: passed
+- bash -n on generated Fly runtime bootstrap: passed
+- php -l src/egg-import.php: passed
+- python3 -m py_compile src/download-eggs.py: passed
+- ZIP integrity: checked after packaging
+
+Not performed:
+- No live SSH installation.
+- No live Fly Docker daemon startup test.
+- No real Wings node heartbeat test.
+- No game server creation or launch test.
+
+The Fly path is now an automated attempt with capability gates, not a guarantee that every Fly Machine can host Pterodactyl game servers.
