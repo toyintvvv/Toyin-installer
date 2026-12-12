@@ -751,9 +751,10 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   const missingPorts=missingAllocationSpecs(allocationRanges,existingPorts);
   for(let i=0;i<missingPorts.length;i+=100) await panelRequest(apiBase,apiToken,'POST',`/nodes/${nodeId}/allocations`,{ip:publicIp,ports:missingPorts.slice(i,i+100)});
   const verifiedAllocations=await panelGetAll(apiBase,apiToken,`/nodes/${nodeId}/allocations`);
-  const usableAllocations=verifiedAllocations.map(x=>x.attributes||{}).filter(x=>x.ip===publicIp && x.port && !x.assigned);
+  const usableAllocations=verifiedAllocations.map(x=>x.attributes||{}).filter(x=>x.ip===publicIp && Number.isInteger(Number(x.port)) && Number(x.id)>0 && !x.assigned);
   const usablePorts=new Set(usableAllocations.map(a=>Number(a.port)));
-  const missingUsable=allocationRanges.map(r=>r.start).filter(port=>!usablePorts.has(port));
+  const requiredPorts=allocationRanges.flatMap(r=>Array.from({length:r.end-r.start+1},(_,i)=>r.start+i));
+  const missingUsable=requiredPorts.filter(port=>!usablePorts.has(port));
   if(missingUsable.length) throw new Error(`Node-1 allocations are incomplete on ${publicIp}. Missing free ports: ${missingUsable.join(', ')}. Check whether those ports are already assigned or whether Fly exposes them.`);
   log(`Verified location ID 1, Node-1 (node ID ${nodeId}), and ${usableAllocations.length} free allocation(s) on ${publicIp}: ${allocationRanges.map(r=>r.text).join(', ')}. These must match Fly Cloud's externally mapped ports. Installing Wings…`);
 
@@ -1178,6 +1179,13 @@ systemctl daemon-reload
     const existingPorts=new Set(currentAllocations.filter(x=>(x.attributes||{}).ip===publicIp).map(x=>String((x.attributes||{}).port)));
     const missingPorts=missingAllocationSpecs(allocationRanges,existingPorts);
     for(let i=0;i<missingPorts.length;i+=100) await panelRequest(apiBase,apiToken,'POST',`/nodes/${nodeId}/allocations`,{ip:publicIp,ports:missingPorts.slice(i,i+100)});
+    const verifiedAllocations=await panelGetAll(apiBase,apiToken,`/nodes/${nodeId}/allocations`);
+    const usableAllocations=verifiedAllocations.map(x=>x.attributes||{}).filter(x=>x.ip===publicIp && Number.isInteger(Number(x.port)) && Number(x.id)>0 && !x.assigned);
+    const usablePorts=new Set(usableAllocations.map(x=>Number(x.port)));
+    const requiredPorts=allocationRanges.flatMap(r=>Array.from({length:r.end-r.start+1},(_,i)=>r.start+i));
+    const missingUsable=requiredPorts.filter(port=>!usablePorts.has(port));
+    if(missingUsable.length) throw new Error(`Node allocations are incomplete on ${publicIp}. Missing, assigned or invalid allocation IDs for ports: ${missingUsable.join(', ')}.`);
+    log(`Verified ${usableAllocations.length} free allocations on ${publicIp}: ${allocationRanges.map(r=>r.text).join(', ')}.`);
     if(c.nodeScheme==='https'){
       log('Issuing a TLS certificate for the Wings hostname…');
       const cert = `set -Eeuo pipefail
@@ -1207,8 +1215,8 @@ systemctl is-active --quiet wings
 awk -v h1='${c.nodeDomain}' -v h2='${c.panelDomain}' '{keep=1; for(i=2;i<=NF;i++) if($i==h1 || $i==h2) keep=0; if(keep) print}' /etc/hosts >/tmp/toyin-hosts && cat /tmp/toyin-hosts >/etc/hosts
 printf '127.0.0.1 ${c.nodeDomain} ${c.panelDomain}\n' >>/etc/hosts
 ss -ltn | grep -q ':8080 '
-WINGS_HTTP=$(curl -k -sS -o /tmp/toyin-wings-probe -w '%{http_code}' ${c.nodeUrl}:8080/api/system || true)
-case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_API=$WINGS_HTTP";; *) echo "Wings HTTPS API failed: HTTP $WINGS_HTTP"; exit 1;; esac
+WINGS_HTTP=$(curl -sS --connect-timeout 5 --max-time 15 -o /tmp/toyin-wings-probe -w '%{http_code}' http://127.0.0.1:8080/api/system || true)
+case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_LOCAL_HTTP_API=$WINGS_HTTP";; *) echo "Wings local HTTP API on 127.0.0.1:8080 failed: HTTP $WINGS_HTTP"; exit 1;; esac
 `)}`,log);
     const apiCheck = await panelRequest(apiBase, apiToken, 'GET', `/nodes/${nodeId}`, null);
     if (Number(apiCheck?.attributes?.id) !== Number(nodeId)) throw new Error('Node verification failed.');
