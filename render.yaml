@@ -1,0 +1,28 @@
+services:
+  - type: worker
+    name: toyin-ptero-installer
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    numInstances: 1
+    maxShutdownDelaySeconds: 30
+    disk:
+      name: toyin-installer-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_PATH
+        value: /var/data/database.json
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: CREDENTIALS_SECRET
+        generateValue: true
+      - key: BOT_NAME
+        value: TOYIN VPS PTERO INSTALL BOT
+      - key: ACCESS_REQUIRED
+        value: "false"

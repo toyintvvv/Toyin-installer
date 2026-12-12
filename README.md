@@ -43,3 +43,8 @@ For M•Toyin Cloud machines, enter the actual SSH username and public SSH port 
 ## Live Docker and Wings capability checks
 
 The installer runs Docker daemon/socket, test-container, network and privileged-container checks and confirms it can pull the official `ghcr.io/pterodactyl/yolks:debian` image before creating a Wings node. On success it configures the node and Wings service, and synchronizes verified eggs from the official Pterodactyl catalog. The external Panel-to-Wings control path and a real server start must still be accepted on a live deployment.
+
+
+## Render deployment
+
+This repository includes a Dockerfile and `render.yaml` for a single-instance Render Background Worker. Follow `RENDER-DEPLOYMENT.md`. The Render Blueprint attaches a persistent disk at `/var/data` and stores the bot database at `/var/data/database.json`. A persistent disk requires a paid Render service. Keep `CREDENTIALS_SECRET` stable so encrypted VPS authorizations remain readable. Run only one instance of this bot token.
