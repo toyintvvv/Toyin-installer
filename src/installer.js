@@ -560,6 +560,8 @@ supervisorctl status pteroq | grep RUNNING
   const verify = await exec(ssh, `bash -lc ${q(`set -Eeuo pipefail
 curl -kfsS -H 'Host: ${c.panelDomain}' https://127.0.0.1/ -o /tmp/toyin-panel-check.html
 supervisorctl status mariadb redis nginx php-fpm pteroq
+cd /var/www/pterodactyl
+test -f artisan
 php artisan --version
 `)}`, log);
   if (!verify.includes('Pterodactyl')) log('Panel artisan command completed; HTTP response was received.');
