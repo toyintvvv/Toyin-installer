@@ -37,14 +37,14 @@ async function gate(ctx){
  return true;
 }
 bot.action('verify_join',async ctx=>{await ctx.answerCbQuery();if(await joined(ctx))await say(ctx,'✅ Membership verified. Send /start.');else await say(ctx,'You have not joined all required channels yet.');});
+async function closeSession(id){const old=sessions.get(id);if(old?.ssh){try{old.ssh.end();}catch{}}sessions.delete(id);}
 bot.start(async ctx=>{
  const caption=`${process.env.BOT_NAME||'TOYIN PANEL INSTALLER'}\n\nInstall Pterodactyl or Pelican on a supported Ubuntu/Debian VPS.`;
  if(process.env.BOT_VIDEO) await ctx.replyWithVideo(process.env.BOT_VIDEO,{caption}); else await say(ctx,caption);
- if(await gate(ctx)) await say(ctx,'Choose an action:',Markup.keyboard([['🔐 Authorize VPS'],['🚀 Install Panel'],['📚 Help']]).resize());
+ if(await gate(ctx)) await say(ctx,'Choose an action:',Markup.keyboard([['🚀 Install Panel'],['📚 Help']]).resize());
 });
-bot.hears('🔐 Authorize VPS',async ctx=>{if(!await gate(ctx))return;sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'Enter VPS HOST IP (public IPv4 address only):');});
-bot.hears('📚 Help',async ctx=>{if(await gate(ctx))await say(ctx,'Send /authorize to save VPS SSH details once, then choose Pterodactyl or Pelican from Install Panel. SSH authorization retries for up to 60 seconds.\n\nRequirements: supported Ubuntu/Debian, root SSH access, public DNS A records for panel and node domains, and Docker-capable virtualization. Ports 80/443/2022 and selected game allocations must be reachable; conventional VPS nodes also need 8080/tcp reachable, while the Fly profile proxies public 443 to internal Wings 8080. Fly Machines have only three explicitly mapped game ports in this profile; use a conventional VPS for broad egg/game port coverage.');});
-bot.hears('🚀 Install Panel',async ctx=>{if(!await gate(ctx))return;const profile=store.getVps(ctx.from.id);if(!profile){await say(ctx,'No VPS authorized yet. Send /authorize and enter the SSH details once.');return;}sessions.set(ctx.from.id,{step:'panelType',data:{...profile}});await say(ctx,prompts.panelType,Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));});
+bot.hears('📚 Help',async ctx=>{if(await gate(ctx))await say(ctx,'Press 🚀 Install Panel and enter your VPS SSH details. The bot authenticates first and keeps that same SSH connection for the installation; it does not save your SSH password. Use root and port 22 unless your VPS provider gave you different details. You can enter port 2222 or another custom SSH port.\n\nRequirements: supported Ubuntu/Debian, root SSH access, public DNS A records for panel and node domains, and Docker-capable virtualization. Ports 80/443/2022 and selected game allocations must be reachable; conventional VPS nodes also need 8080/tcp reachable. Fly Machines have only explicitly mapped game ports and may not support full Wings hosting; capability checks determine whether Wings can be enabled.');});
+bot.hears('🚀 Install Panel',async ctx=>{if(!await gate(ctx))return;await closeSession(ctx.from.id);sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'🔐 VPS connection\nEnter your VPS public IPv4 address:');});
 bot.action(/^panel_(ptero|pelican)$/,async ctx=>{await ctx.answerCbQuery();const s=sessions.get(ctx.from.id);if(!s||s.step!=='panelType')return;s.data.panelType=ctx.match[1];s.step='panelDomain';await say(ctx,prompts.panelDomain);});
 const prompts={panelType:'Choose what to install on your authorized VPS:',panelDomain:'Enter panel domain (example: panel.example.com):',nodeDomain:'Enter node subdomain (example: node1.example.com):',adminEmail:'Enter admin email (example: name@example.com):',adminUsername:'Enter Panel admin username:',adminPassword:'Enter Panel admin password:',confirmPassword:'Confirm the Panel admin password:'};
 const fields=['panelDomain','nodeDomain','adminEmail','adminUsername','adminPassword','confirmPassword'];
@@ -76,20 +76,17 @@ function createLiveLog(ctx, chatId, messageId) {
   }
  };
 }
-bot.command('authorize',async ctx=>{if(!await gate(ctx))return;sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'Authorize a VPS once. Enter VPS HOST IP (public IPv4 address only):');});
-bot.command('vps',async ctx=>{if(!await gate(ctx))return;const v=store.getVps(ctx.from.id);await say(ctx,v?`✅ Authorized VPS\nHost: ${v.host}\nSSH user: ${v.username}\nSSH port: ${v.port}\nUse /install to choose Pterodactyl or Pelican.\nUse /authorize to replace it or /revokevps to remove it.`:'No VPS authorized. Send /authorize.');});
-bot.command('revokevps',async ctx=>{store.removeVps(ctx.from.id);sessions.delete(ctx.from.id);await say(ctx,'Saved VPS authorization removed.');});
-bot.on('text',async ctx=>{
- const id=ctx.from.id, s=sessions.get(id);if(!s)return;
+bot.on('text',async (ctx,next)=>{
+ const id=ctx.from.id, s=sessions.get(id);if(!s)return next();
  if(!await gate(ctx))return;
  const step=s.step, value=ctx.message.text.trim();
- if(value==='/cancel'){sessions.delete(id);await say(ctx,'Installation cancelled. Send /install to start again.');return;}
- if(value.startsWith('/'))return;
- if(step==='authHost'&&!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value)){await say(ctx,'Invalid HOST IP. Enter the VPS public IPv4 address, for example 203.0.113.10:');return;}
- if(step==='authHost'){const octets=value.split('.').map(Number);if(octets.some(n=>n>255)){await say(ctx,'Invalid IPv4 address. Enter the VPS HOST IP again:');return;}s.data.host=value;s.step='authPort';await say(ctx,'Enter SSH PORT (22):');return;}
- if(step==='authPort'){const n=Number(value);if(!Number.isInteger(n)||n<1||n>65535){await say(ctx,'Enter a valid SSH port. For your VPS, use 22.');return;}s.data.port=n;s.step='authUsername';await say(ctx,'Enter SSH USERNAME (root):');return;}
- if(step==='authUsername'){s.data.username=value;s.step='authPassword';await say(ctx,'Enter SSH PASSWORD for this VPS. It will be encrypted before being saved for your Telegram account.');return;}
- if(step==='authPassword'){s.data.password=value;const status=await say(ctx,'🔐 Authorizing VPS…');try{const ssh=await connectSSH(s.data,line=>{console.log(`[VPS-AUTH ${new Date().toISOString()}] ${line}`);return ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`🔐 VPS authorization\n${line}`).catch(e=>console.error('[VPS-AUTH] Telegram status update failed:',e?.message||e));});ssh.end();store.saveVps(id,s.data);sessions.delete(id);await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,'✅ VPS authorized and saved securely.\n\nNow press 🚀 Install Panel or send /install, then select Pterodactyl or Pelican. SSH details will not be requested again unless you use /authorize.');}catch(e){sessions.delete(id);await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`❌ VPS authorization failed\n${String(e.message||e).slice(0,1200)}\n\nSend /authorize to try again.`).catch(()=>{});}return;}
+ if(value==='/cancel'){await closeSession(id);await say(ctx,'Installation cancelled. Press 🚀 Install Panel to start again.');return;}
+ if(value.startsWith('/'))return next();
+ if(step==='authHost'&&!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value)){await say(ctx,'Invalid VPS IPv4 address. Enter it again, for example 203.0.113.10:');return;}
+ if(step==='authHost'){const octets=value.split('.').map(Number);if(octets.some(n=>n>255)){await say(ctx,'Invalid IPv4 address. Enter the VPS public IP again:');return;}s.data.host=value;s.step='authPort';await say(ctx,'Enter SSH PORT (default 22). You can enter 2222 or another port:');return;}
+ if(step==='authPort'){const n=value===''?22:Number(value);if(!Number.isInteger(n)||n<1||n>65535){await say(ctx,'Enter a valid SSH port from 1 to 65535 (default 22):');return;}s.data.port=n;s.step='authUsername';await say(ctx,'Enter SSH USERNAME (default root):');return;}
+ if(step==='authUsername'){s.data.username=value||'root';s.step='authPassword';await say(ctx,'Enter the VPS SSH password. It is used only for this installation and is not saved to the database.');return;}
+ if(step==='authPassword'){s.data.password=value;if(!value){await say(ctx,'SSH password cannot be empty. Enter the password:');return;}const status=await say(ctx,'🔐 Connecting and authenticating VPS…');try{s.ssh=await connectSSH(s.data,line=>{console.log(`[VPS-AUTH ${new Date().toISOString()}] ${line}`);return ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`🔐 VPS authorization\n${line}`).catch(e=>console.error('[VPS-AUTH] Telegram status update failed:',e?.message||e));});delete s.data.password;s.step='panelType';await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,'✅ VPS SSH authentication successful.\n\nThis authenticated SSH connection will be reused for the installation. Choose what to install:',Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));}catch(e){await closeSession(id);await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`❌ VPS authorization failed\n${String(e.message||e).slice(0,1400)}\n\nPress 🚀 Install Panel to try again.`).catch(()=>{});}return;}
  if(step==='password')s.data.password=value;
  else if(step==='confirmPassword'){
   if(value!==s.data.adminPassword){await say(ctx,'Passwords do not match. Enter the Panel admin password again:');s.step='adminPassword';return;}
@@ -103,12 +100,12 @@ bot.on('text',async ctx=>{
   const emailMatch=d.adminEmail.match(/^([^\s@]+)@([^\s@]+)$/);
   const validEmail=!!emailMatch && emailMatch[1].length<=64 && emailMatch[2].length<=253 && emailMatch[2].includes('.') && emailMatch[2].split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label)) && !emailMatch[1].startsWith('.') && !emailMatch[1].endsWith('.') && !emailMatch[1].includes('..');
   if(!validEmail){s.step='adminEmail';await say(ctx,'That email address is not valid. Please enter your full email, for example owoolaseun9@gmail.com.');return;}
-  if(!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(d.panelDomain)||!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(d.nodeDomain)){await say(ctx,'Use valid fully-qualified domains. Restart with /install.');sessions.delete(id);return;}
+  if(!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(d.panelDomain)||!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(d.nodeDomain)){await say(ctx,'Use valid fully-qualified domains. Press 🚀 Install Panel to restart.');await closeSession(id);return;}
   const status=await say(ctx,'⏳ Preparing installation…');
   const liveLog=createLiveLog(ctx,id,status.message_id);
   try{
    liveLog.push('Installation request accepted.');
-   const result=await provision(d,line=>liveLog.push(line));
+   const result=await provision(d,line=>liveLog.push(line),s.ssh);
    await liveLog.flush();
    if(result.panelOnly && result.panelType==='pelican'){
     await liveLog.finish(`✅ PELICAN PANEL DEPLOYED\n🌐 ${result.panelUrl}\n\n⚠️ Wings/node is not configured yet. Create the admin account at the installer page, then create a node and apply its generated Wings configuration. This run does not claim game-server hosting is ready.`);
@@ -121,19 +118,18 @@ bot.on('text',async ctx=>{
     const flyNote=result.wingsServiceManager==='Supervisor'?'\n\n⚠️ Fly profile limitation: only the explicitly mapped ports 19132, 25565 and 27015 are exposed. The full egg repositories are imported, but eggs needing other or multiple ports require a conventional VPS. Fly UDP services also have networking/performance caveats.':'';
     await liveLog.finish(`✅ PANEL AND NODE PROVISIONED\n🌐 ${result.panelUrl}\nNode: ${result.nodeName||'Node-1'} (ID ${result.nodeId})\nNode domain: ${result.nodeDomain}\nAllocations: TCP/UDP ${result.allocationRanges?.join(', ')||'not configured'}\nWings service: active (${result.wingsServiceManager||'systemd'})\nOfficial repository eggs imported: ${result.eggsImported||0}\n\n⚠️ A real game-server deployment and external Panel-to-Wings heartbeat/control test are still required before production hosting.${flyNote}`);
    }
-   result.ssh.end();
   }catch(e){
    await liveLog.flush();
    const reason=String(e?.message||e||'Unknown error');
    await liveLog.finish(`❌ INSTALLATION FAILED\n${reason.slice(0,2200)}\n\nNo success status was issued.`);
   }
-  finally{sessions.delete(id);}
+  finally{await closeSession(id);}
  }
 });
-bot.command('install',async ctx=>{if(!await gate(ctx))return;const profile=store.getVps(ctx.from.id);if(!profile)return say(ctx,'No VPS authorized. Send /authorize first.');sessions.set(ctx.from.id,{step:'panelType',data:{...profile}});await say(ctx,prompts.panelType,Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));});
+bot.command('install',async ctx=>{if(!await gate(ctx))return;await closeSession(ctx.from.id);sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'🔐 VPS connection\nEnter your VPS public IPv4 address:');});
 bot.command('ownermenu',async ctx=>{
  if(!isOwner(ctx.from.id))return;
- await say(ctx,'OWNER MENU\n/adduser <telegram_id> <hours|days|months|years> <amount>\n/deluser <telegram_id>\n/ban <telegram_id>\n/unban <telegram_id>\n/users\n/exemptadd @channel | Display Name\n/exemptdel @channel\n/exempts\n/stats\n/broadcast (reply to a message)\n/authorize — save VPS SSH details\n/vps — show saved VPS\n/revokevps — remove saved VPS');
+ await say(ctx,'OWNER MENU\n/adduser <telegram_id> <hours|days|months|years> <amount>\n/deluser <telegram_id>\n/ban <telegram_id>\n/unban <telegram_id>\n/users\n/exemptadd @channel | Display Name\n/exemptdel @channel\n/exempts\n/stats\n/broadcast (reply to a message)\n/install — enter VPS SSH details and install directly');
 });
 bot.command('adduser',async ctx=>{if(!isOwner(ctx.from.id))return;const [id,unit,n]=ctx.message.text.split(/\s+/).slice(1);const mult={hours:36e5,days:864e5,months:30*864e5,years:365*864e5}[unit];if(!id||!mult||!/^\d+$/.test(n||''))return say(ctx,'Usage: /adduser ID hours|days|months|years amount');store.addUser(id,Date.now()+mult*Number(n));say(ctx,'✅ User access added.');});
 bot.command('deluser',ctx=>{if(!isOwner(ctx.from.id))return;store.removeUser(ctx.message.text.split(/\s+/)[1]);say(ctx,'User access removed.');});

@@ -83,7 +83,7 @@ async function connectSSH(c, log=()=>{}) {
           readyTimeout,
           tryKeyboard:true,
           keepaliveInterval:10000,
-          keepaliveCountMax:3,
+          keepaliveCountMax:60,
           agentForward:false,
           hostVerifier:key=>{
             const fp=fingerprint(key);
@@ -514,11 +514,10 @@ case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_PROXY=$WINGS_HTTP";; *)
 }
 
 
-async function provisionPelican(c, log) {
+async function provisionPelican(c, log, existingSsh) {
   log('Selected Pelican Panel. Checking supported Ubuntu/Debian host and Docker virtualization…');
-  log('Connecting to VPS over SSH…');
   await checkDns(c.panelDomain, c.host);
-  const ssh = await connectSSH(c, log);
+  const ssh = existingSsh || await connectSSH(c, log);
   try {
     const pre = await exec(ssh, "set -Eeuo pipefail; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo ARCH=$(uname -m); echo VIRT=$(systemd-detect-virt || true); echo SYSTEMD=$([ -d /run/systemd/system ] && echo yes || echo no); command -v docker >/dev/null && docker info >/dev/null 2>&1 && echo DOCKER=yes || echo DOCKER=no; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'", log);
     if (!pre.includes('UID=0')) throw new Error('SSH user must be root.');
@@ -542,18 +541,17 @@ curl -fsSI https://${c.panelDomain} | head -n 1
     if (!verify.includes('pelican')) throw new Error('Pelican stack verification did not find the expected services.');
     log('Pelican Panel stack is running. Wings is intentionally not marked complete: create the Pelican admin account, then configure a node and Wings using the Panel-generated node configuration.');
     return { panelUrl: `https://${c.panelDomain}`, panelOnly: true, panelType: 'pelican', preflight: pre, ssh };
-  } catch (e) { ssh.end(); throw e; }
+  } catch (e) { if(!existingSsh) ssh.end(); throw e; }
 }
 
-async function provision(c, log) {
-  if (c.panelType === 'pelican') return provisionPelican(c, log);
+async function provision(c, log, existingSsh) {
+  if (c.panelType === 'pelican') return provisionPelican(c, log, existingSsh);
   c.panelDomain=String(c.panelDomain||'').trim().toLowerCase();
   c.nodeDomain=String(c.nodeDomain||'').trim().toLowerCase();
   if(net.isIP(c.host)===0 && !/^[a-z0-9.-]+$/i.test(c.host)) throw new Error('Invalid VPS host/IP');
   if(String(c.panelDomain||'').toLowerCase()===String(c.nodeDomain||'').toLowerCase()) throw new Error('Use separate DNS hostnames for the Panel and Wings node.');
   await checkDns(c.panelDomain,c.host);
-  log('Connecting to VPS over SSH…');
-  const ssh=await connectSSH(c, log);
+  const ssh=existingSsh || await connectSSH(c, log);
   try {
     const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); echo DATA_MOUNT=$(mountpoint -q /data && echo yes || echo no); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; systemd-detect-virt || true; uname -m",log);
     if(!/(OS=ubuntu VERSION=(22\.04|24\.04|26\.04)|OS=debian VERSION=(12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 22.04/24.04/26.04 or Debian 12/13.');
@@ -811,6 +809,6 @@ case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_API=$WINGS_HTTP";; *) e
     await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${Buffer.from(deleteKeyPhp).toString('base64')}'));`)}`,()=>{});
     log('Panel API, location, node, allocations, generated Wings config and Wings service verified.');
     return {preflight:pre, panelUrl:apiBase, nodeDomain:c.nodeDomain, nodeId, nodeName, wingsServiceManager:'systemd', ssh, eggsImported, allocationRanges:allocationRanges.map(r=>r.text)};
-  } catch(e) { ssh.end(); throw e; }
+  } catch(e) { if(!existingSsh) ssh.end(); throw e; }
 }
 module.exports={provision,provisionPelican,exec,connectSSH,panelRequest};
