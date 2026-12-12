@@ -1,6 +1,6 @@
 {
   "name": "toyin-vps-ptero-install-bot",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Telegram bot for real Pterodactyl Panel and Wings provisioning over SSH",
   "main": "src/index.js",

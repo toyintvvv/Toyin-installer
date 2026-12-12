@@ -18,3 +18,6 @@ FLY MACHINE RUNTIME BOOTSTRAP (2026-12-12): Added an Ubuntu 24.04 Fly bootstrap 
 
 LATEST FOLLOW-UP BUILD
 This update aligns the Fly path with the reported Ubuntu 22.04.5 six-stage installation, adds PHP 8.3 repository fallback, supervisord bootstrap, explicit TLS fallback labeling, and a Wings API reverse-proxy probe. SSH remains one authenticated connection reused through provisioning. This build has static checks only; it is not live-VPS certified.
+
+
+UPDATE 2.1.0 (2026-12-12): Fresh Pterodactyl rebuild path; independent Panel/Wings domain prompts; public IPv4 fallback with HTTP for both; non-blocking DNS checks; local API Host/SNI routing so DNS propagation is not needed for internal provisioning; APP_URL and APP_ENVIRONMENT_ONLY automation; verified Laravel storage symlink; location reuse and node reuse by FQDN/name; Railway Docker worker guidance and persistent-volume database path. IP-only Fly profile intentionally completes Panel-only unless a direct Wings daemon port is published and verified. Static checks only; no live VPS or Railway deployment test has been performed.

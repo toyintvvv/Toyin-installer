@@ -1,0 +1,17 @@
+TOYIN INSTALLER BOT — UPDATE 2.1.0
+
+Base: TOYIN-PTERO-INSTALLER-BOT-FLY-SIX-STAGE-UPDATED.zip (latest saved Library build).
+
+Changes:
+- Keeps the existing one-authorized-SSH-session lifecycle, 60-second SSH authorization, three-line editable Telegram log, Pterodactyl/Pelican selection, and Fly Supervisor path.
+- Separate Panel domain and Wings subdomain prompts. Blank or /skip at both prompts selects the authorized public VPS IPv4.
+- Domain mode uses HTTPS; IP-only mode uses HTTP. Mixed domain/IP mode is rejected.
+- DNS lookup failure is a warning, not an immediate abort. Let’s Encrypt failure falls back to self-signed TLS for domain mode. Local Panel API calls use loopback plus Host/SNI so provisioning does not depend on external DNS propagation.
+- Fresh Pterodactyl install clears only the Panel application directory and the pterodactyl database; it does not wipe the whole /data volume or unrelated databases.
+- Sets APP_URL from the exact user-entered Panel address, sets APP_ENVIRONMENT_ONLY=false, runs Laravel config cache, and creates/verifies public/storage.
+- Reuses an existing location if one exists and reuses a node by FQDN or configured node name; creates only missing allocations.
+- Conventional VPS IP mode uses Panel http://IP and Wings http://IP:8080; public TCP 8080 must be reachable.
+- Fly IP-only mode installs the Panel but intentionally does not claim Wings is enabled because the existing Fly public port map does not guarantee direct Wings port 8080. DNS hostnames for both addresses are required for the current Fly HTTPS reverse-proxy Wings path.
+- Dockerfile supports Railway/Render volumes; Railway instructions require DATABASE_PATH=/data/database.json, a persistent volume mounted at /data, stable CREDENTIALS_SECRET, and one replica.
+
+Validation: node --check for src/index.js, src/installer.js, src/store.js and npm run check passed. No live VPS/Fly/Railway installation test was run.
