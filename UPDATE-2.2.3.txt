@@ -1,0 +1,18 @@
+M•TOYIN PTERODACTYL INSTALLER BOT 2.2.3
+
+Installer-only update. GitHub Actions workflows are unchanged.
+
+Fixes:
+1. Fixes the final Panel setup failure caused by checking Supervisor's pteroq process immediately after `supervisorctl update`. Supervisor can report STARTING before its configured startsecs has elapsed. The installer now waits up to 30 seconds for pteroq to reach RUNNING and prints its status/stderr if it does not.
+2. Wings startup now waits up to 45 seconds for both the Supervisor process to reach RUNNING and the internal 8080 listener to appear. Failure diagnostics include Wings status and stderr.
+3. Makes Fly Panel retries safer: it no longer deletes the existing Panel directory before checking for artisan, and it no longer drops the existing pterodactyl database on each run. Existing persistent Panel files and database contents are preserved.
+4. Keeps the Fly-specific no-systemd design: Wings is managed by Supervisor, with its configuration and volumes under /data.
+5. Retains automatic Location ID 1 / Node-1 provisioning, allocations limited to ports actually supplied/mapped by M•TOYIN CLOUD, official egg catalog import, and required Python Engine + NODE JS Bots egg checks.
+
+Validation performed:
+- `npm run check` passed (Node syntax checks).
+- `php -l src/egg-import.php` passed.
+- `python3 -m py_compile src/download-eggs.py` passed.
+- ZIP integrity check passed.
+
+Not performed: a fresh end-to-end install against a live Fly Machine / Pterodactyl Panel. External SFTP and game-port reachability still depends on the exact Fly ingress mappings configured in M•TOYIN CLOUD.

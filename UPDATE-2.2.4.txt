@@ -1,0 +1,17 @@
+M•TOYIN PTERODACTYL INSTALLER BOT 2.2.4
+
+Fresh-server packaging update based on installer 2.2.3.
+
+- Package version and documentation updated for a new VPS / new M•Toyin Cloud machine deployment.
+- Clarifies clean-machine bootstrap versus retry-safe behaviour: fresh installs initialize the Panel/database; retries preserve existing Panel data.
+- Explicitly states that the M•TOYIN CLOUD GitHub Actions workflow is not changed by this installer package.
+- Removes generated Python bytecode from the release archive.
+- Retains Supervisor-managed Fly services, pteroq readiness wait, Wings readiness wait, Location ID 1, Node-1, actual mapped-port allocations, official egg imports, and Python Engine + NODE JS verification.
+
+Validation:
+- npm run check
+- php -l src/egg-import.php
+- python3 -m py_compile src/download-eggs.py
+- ZIP integrity test
+
+Not performed: live end-to-end provisioning on a new Fly machine. External game/SFTP reachability depends on Cloud ingress mappings and must be tested after deployment.

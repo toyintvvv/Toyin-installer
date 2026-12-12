@@ -1,0 +1,20 @@
+M•TOYIN PTERODACTYL INSTALLER BOT 2.2.4 — FRESH SERVER PACKAGE
+
+This is an installer-only package. The M•TOYIN CLOUD GitHub Actions workflow is not included for modification and must remain unchanged in the Cloud repository.
+
+Use on a newly created Ubuntu VPS or M•TOYIN Cloud machine. The machine must have root SSH access. For M•TOYIN Cloud, attach a persistent Fly volume at /data and deploy the updated Cloud image before running the installer.
+
+During the bot flow, provide:
+- VPS public IP/host, public SSH port, SSH username and password.
+- Panel domain (or supported IP option).
+- A separate Wings/node domain for the Fly profile.
+- Administrator email and requested administrator details.
+- The actual TCP/UDP game ports already exposed by M•TOYIN CLOUD. Do not invent ports or enter ports that are not mapped by the Cloud machine.
+
+On a clean machine the installer bootstraps the Panel runtime, installs Pterodactyl Panel, and attempts Docker/Wings capability checks. Only if those checks pass does it provision Location ID 1, Node-1, verified free allocations, Wings under Supervisor (Fly) or the supported service manager (conventional VPS), and official eggs including Python Engine and NODE JS. It validates the resulting services and Wings API before reporting full readiness.
+
+If Docker-in-Fly or required cgroup/network capabilities fail, the bot must report Panel-only status rather than falsely claiming a ready node. A successful setup still requires external testing of game TCP/UDP ports and SFTP through the provider's actual ingress mappings.
+
+Fresh machine does not mean deleting unrelated persistent data. The installer is retry-safe and does not drop an existing Panel database or wipe existing Wings volumes.
+
+Validation in this package: Node syntax checks, PHP egg-import syntax, Python downloader compilation, and ZIP integrity. A live end-to-end Fly install is not claimed by static validation.

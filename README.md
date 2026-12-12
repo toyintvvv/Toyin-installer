@@ -28,9 +28,11 @@ Pterodactyl: Ubuntu 22.04/24.04/26.04 or Debian 12/13. Pelican: supported Ubuntu
 ## Production acceptance still required
 Static checks and successful SSH provisioning do not prove a real hosting platform. Before accepting customer workloads, test the deployed build with a disposable VPS: sign in to the Panel, confirm the node shows healthy/connected, create a test Minecraft or generic Node.js server, verify install/start/stop/console/SFTP, test a real TCP and UDP allocation from an external network, reboot the machine and confirm Docker/Wings restart, then verify persistent server files and backups. Do not advertise production game hosting until these checks pass.
 
-## Fresh-install behaviour
+## Fresh-server behaviour (2.2.4)
 
-The Pterodactyl path is intentionally a fresh install: it clears the Panel application directory and drops only the `pterodactyl` database before recreating migrations, the admin user, location, node, allocations, API key, and Wings configuration. It does not wipe the whole `/data` volume or unrelated MariaDB databases. Existing Pterodactyl users, server records, and Panel settings in that database are therefore removed. Wings volume data is not automatically deleted.
+This package is intended for a newly created VPS/M•Toyin Cloud machine. On a clean machine it creates the persistent `/data` directories, installs the Panel and its dependencies, initializes the `pterodactyl` database, creates the administrator, and then provisions Location ID 1, `Node-1`, allocations, Wings, and the official egg catalog. It does not require or modify the M•Toyin Cloud GitHub Actions workflow.
+
+The installer is also retry-safe: it does not wipe an existing Panel directory or drop an existing `pterodactyl` database on retries. If you deliberately want to reset an already-used machine, back up the `/data` volume first and perform an explicit data reset; do not assume reinstalling the bot clears the Panel database or Wings server volumes.
 
 Panel and Wings prompts accept either DNS hostnames or the VPS public IPv4. DNS hostnames use HTTPS; IP-only mode uses HTTP. Use a DNS hostname for both Panel and Wings on Fly if you want the Fly reverse-proxy Wings path; Fly IP-only mode installs the Panel but intentionally reports Wings as not enabled because a public direct Wings daemon port is not guaranteed by the current Fly port map.
 
