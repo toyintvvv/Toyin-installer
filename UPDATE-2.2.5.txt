@@ -1,0 +1,10 @@
+TOYIN PTERODACTYL INSTALLER BOT 2.2.5
+
+Installer-only reliability update. GitHub Actions / Cloud workflow is unchanged.
+
+- SMTP/mail delivery is not required to complete installation. The owner can configure it later in the Panel.
+- Laravel pteroq queue worker is now optional during deployment: installer attempts startup, logs a warning if unavailable, and continues instead of aborting the entire install.
+- Supervisor queue logs now use persistent files under /data/logs rather than /dev/fd/1 and /dev/fd/2, avoiding Supervisor log-reader errors on this runtime.
+- Panel core checks remain mandatory. Wings, node/location, allocations and eggs are still checked separately; unsupported Docker/network capabilities or unreachable ports are not falsely reported as ready.
+
+Static checks are performed before release. No live VPS/Fly end-to-end install is claimed.

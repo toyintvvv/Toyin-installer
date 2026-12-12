@@ -1,0 +1,5 @@
+MAIL AND QUEUE BEHAVIOUR
+
+The installer does not require SMTP credentials. The owner can configure mail later in the Pterodactyl Admin Panel.
+
+The Laravel queue worker (pteroq) is created and started on a best-effort basis. A missing queue worker is reported as a warning, not a fatal installer error. Core Panel deployment continues. Some asynchronous mail/notification and queued background work may not run until the owner configures and starts the queue worker.

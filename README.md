@@ -90,3 +90,8 @@ On a conventional VPS, IP-only mode configures the Panel at `http://PUBLIC_IP` a
 - Automatically imports the official generic Python and Node.js eggs into a `Bots` nest as `Python Engine` and `NODE JS`, with Python 3.13 and Node.js 24 selected as the default images.
 - Verifies both Bots eggs and pre-pulls their runtime images before reporting successful provisioning.
 - Keeps the Fly profile's explicitly mapped game-port limitations visible; successful API startup is not a claim that every game port or SFTP route is externally reachable.
+
+
+## Optional services (2.2.5)
+
+SMTP/mail delivery and the Laravel queue worker are not installation blockers. The installer creates the queue worker configuration and attempts to start it, but if `pteroq` is not RUNNING it logs a warning and continues. Panel setup, Wings, node/location, allocations, and egg import remain separately verified. A queue worker warning does not mean SMTP or Panel setup failed; the owner can configure mail and queue delivery later. Core requirements such as database migrations, a reachable Panel, Docker/Wings prerequisites, valid DNS/TLS for Wings, and real exposed allocation ports are still enforced where required.

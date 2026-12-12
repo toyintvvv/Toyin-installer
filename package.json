@@ -1,8 +1,8 @@
 {
   "name": "toyin-vps-ptero-install-bot",
-  "version": "2.2.4",
+  "version": "2.2.5",
   "private": true,
-  "description": "Fresh-server Pterodactyl Panel, Fly Wings, Node-1, allocations and official eggs provisioning over SSH",
+  "description": "Toyin Pterodactyl installer bot - optional queue readiness and non-blocking post-install services",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
