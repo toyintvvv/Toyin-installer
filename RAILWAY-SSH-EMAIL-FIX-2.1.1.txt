@@ -1,0 +1,17 @@
+TOYIN PTERO INSTALLER BOT 2.1.1 — RAILWAY SSH + EMAIL FIX
+
+Changes:
+- SSH authorization now explicitly guides Fly Machine users to port 2222 (the sshd listener shown by ss -tlnp); standard VPS users can still use port 22.
+- /skip at the SSH port prompt selects 2222 for this Fly Machine profile.
+- Email is prompted in the normal setup sequence immediately after the Panel and Wings endpoints, and validated immediately when entered.
+- Email normalization trims whitespace and lowercases the address; common valid addresses such as owoolaseun9@gmail.com are accepted.
+- Removed late email validation that previously delayed the error until after the administrator password confirmation.
+- The same authenticated SSH client continues to be reused for provisioning.
+
+Validation:
+- node --check src/index.js: passed
+- node --check src/installer.js: passed
+- npm run check: passed
+
+SSH NOTE:
+The supplied machine output shows sshd listening on 0.0.0.0:2222 and hallpass listening on the private Fly address at port 22. Therefore use the externally reachable port that Termius uses. This update highlights 2222 for the shown sshd listener; if Termius connects through a Fly proxy mapping external port 22 to internal 2222, enter the external port 22 instead.
