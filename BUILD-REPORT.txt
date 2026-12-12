@@ -29,3 +29,16 @@ Validation performed:
 SSH AUTHORIZATION PATCH (2026-12-12): Replaced the hand-built net.createConnection socket preflight with the reference repository's direct ssh2 Client.connect({host, port, username, password, readyTimeout, keepaliveInterval}) authorization pattern. Preserved first-use SHA-256 host-key pinning and changed-key rejection; retained a bounded 60-second retry window and password keyboard-interactive handling. The connection layer also accepts a privateKey/passphrase profile if supplied by a caller, although the current Telegram authorization prompts collect a password only. Static syntax validation only; no live SSH connection was performed.
 
 Railway SSH diagnostics update: SSH stage messages are now written to stdout with timestamps as well as the Telegram status message. Includes server banner, key-exchange completion, authentication-ready, SSH error, and close events. No live SSH test performed.
+
+
+FOLLOW-UP UPDATE (2026-12-12 — six-stage Fly reference alignment)
+- Based on the latest library artifact TOYIN-PTERO-INSTALLER-FLY-CHOWN-FIX.zip.
+- Fly profile explicitly supports the successful Ubuntu 22.04.5 and Ubuntu 24.04 runtime path without systemd.
+- Adds Ondrej PHP 8.3 PPA fallback only when Ubuntu 22.04 has no PHP 8.3 package candidate.
+- Starts supervisord if the guest image has not already started it; verifies its control socket before configuring services.
+- Preserves persistent MariaDB, Redis, Panel, Docker, Wings configuration, Wings volumes/logs/archives/backups and ACME data under /data.
+- Keeps six installer stages and the existing one-authenticated-SSH-session workflow.
+- Makes ACME failure explicit and non-fatal: self-signed fallback is labeled as untrusted; it is never represented as a valid public certificate.
+- Adds a Wings API probe through the node HTTPS reverse proxy and refuses final node success if the API returns no valid HTTP response. A running process or open socket alone is not accepted as readiness.
+- Corrects the Telegram prompt: SSH password is used for the live connection and is not saved.
+- Static validation only. No new live VPS installation, external node heartbeat, game-server workload, or reboot test was performed.

@@ -14,3 +14,7 @@ SSH AUTHORIZATION PATCH (2026-12-12): Replaced the hand-built net.createConnecti
 Railway SSH diagnostics update: SSH stage messages are now written to stdout with timestamps as well as the Telegram status message. Includes server banner, key-exchange completion, authentication-ready, SSH error, and close events. No live SSH test performed.
 
 FLY MACHINE RUNTIME BOOTSTRAP (2026-12-12): Added an Ubuntu 24.04 Fly bootstrap that installs missing Panel packages and Docker Engine, runs services with Supervisor (no systemd dependency), places MariaDB and Docker data under persistent /data, preserves already registered Supervisor programs, and captures dockerd logs. The existing Wings path remains strictly gated by live daemon/container/image-pull/bridge/privileged/cgroup tests. Static checks only; Fly Docker and Wings have not been live-tested.
+
+
+LATEST FOLLOW-UP BUILD
+This update aligns the Fly path with the reported Ubuntu 22.04.5 six-stage installation, adds PHP 8.3 repository fallback, supervisord bootstrap, explicit TLS fallback labeling, and a Wings API reverse-proxy probe. SSH remains one authenticated connection reused through provisioning. This build has static checks only; it is not live-VPS certified.
