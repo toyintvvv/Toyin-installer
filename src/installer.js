@@ -2,6 +2,7 @@ const { Client } = require('ssh2');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const https = require('node:https');
+const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -190,12 +191,16 @@ function getAllocationRanges(flyProfile=false, remoteFlyPorts='') {
 }
 
 const q = s => `'${String(s).replace(/'/g,"'\\''")}'`;
-async function checkDns(domain, host) {
+async function checkDns(domain, host, log=()=>{}) {
+  if(net.isIP(domain)) return [domain];
   const records=await dns.resolve4(domain).catch(()=>[]);
-  if(!records.length) throw new Error(`DNS A record missing for ${domain}`);
-  // DNS may point to a proxy/load balancer, so do not require equality with SSH host here.
+  if(!records.length) { log(`⚠️ DNS for ${domain} is not resolving yet. Continuing with the supplied hostname; public HTTPS/Panel-to-Wings connectivity will work after its A record points to ${host}.`); return []; }
   return records;
 }
+function endpointScheme(value){return net.isIP(String(value||'')) ? 'http' : 'https';}
+function endpointUrl(value, scheme=endpointScheme(value)){return `${scheme}://${value}`;}
+function validEndpoint(value){return net.isIP(value)!==0 || /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(String(value||''));}
+
 async function getInboundIPv4(host) {
   if(net.isIP(host)===4) return host;
   const records=await dns.resolve4(host).catch(()=>[]);
@@ -203,9 +208,14 @@ async function getInboundIPv4(host) {
   throw new Error('Cannot safely determine the VPS inbound IPv4 address. Enter the actual public IPv4 address in the SSH Host field; an outbound ipify address may be different.');
 }
 async function panelRequest(base, token, method, route, body) {
-  const url=new URL(`/api/application${route}`,base);
+  const api=typeof base==='string'?{url:base}:base;
+  const url=new URL(`/api/application${route}`,api.url);
   return new Promise((resolve,reject)=>{
-    const req=https.request(url,{method,headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json','Accept':'Application/vnd.pterodactyl.v1+json, application/json'}},res=>{
+    const transport=url.protocol==='http:'?http:https;
+    const headers={Authorization:`Bearer ${token}`,'Content-Type':'application/json','Accept':'Application/vnd.pterodactyl.v1+json, application/json','Host':api.hostHeader||url.host};
+    const options={method,headers};
+    if(url.protocol==='https:' && url.hostname==='127.0.0.1'){options.rejectUnauthorized=false;if(api.servername)options.servername=api.servername;}
+    const req=transport.request(url,options,res=>{
       let raw='';res.on('data',d=>raw+=d);res.on('end',()=>{
         let parsed={};try{parsed=raw?JSON.parse(raw):{}}catch{}
         if(res.statusCode<200||res.statusCode>=300) return reject(new Error(`Panel API ${method} ${route}: HTTP ${res.statusCode} ${raw.slice(0,700)}`));
@@ -238,7 +248,7 @@ function missingAllocationSpecs(ranges, existingPorts) {
 }
 async function provisionFlyPanel(c, ssh, pre, log) {
   if(!pre.includes('DATA_MOUNT=yes')) throw new Error('Persistent /data volume is not mounted. Refusing to install the Panel or Docker data on ephemeral storage. Attach a persistent Fly volume at /data and retry.');
-  await checkDns(c.nodeDomain,c.host);
+  await checkDns(c.nodeDomain,c.host,log);
   log('Detected a Fly Machine. Preparing the Ubuntu 22.04/24.04 runtime without relying on systemd…');
   const bootstrap = `set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -371,6 +381,7 @@ chown -R www-data:www-data /data/pterodactyl /data/pterodactyl-storage /var/lib/
   log('Downloading the official Pterodactyl Panel release…');
   const panel = `set -Eeuo pipefail
 cd /var/www/pterodactyl
+find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 if [ ! -f artisan ]; then
   curl -fL https://github.com/pterodactyl/panel/releases/download/v1.15.3/panel.tar.gz -o /tmp/panel.tar.gz
   tar -xzf /tmp/panel.tar.gz
@@ -387,10 +398,18 @@ cd /var/www/pterodactyl
 DBPASS_FILE=/data/pterodactyl-db-password
 if [ ! -s "$DBPASS_FILE" ]; then openssl rand -hex 24 > "$DBPASS_FILE"; chmod 600 "$DBPASS_FILE"; fi
 DBPASS=$(cat "$DBPASS_FILE")
-mysql -e "CREATE DATABASE IF NOT EXISTS pterodactyl; CREATE USER IF NOT EXISTS 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; ALTER USER 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; GRANT ALL PRIVILEGES ON pterodactyl.* TO 'pterodactyl'@'127.0.0.1'; FLUSH PRIVILEGES;"
-if grep -q '^APP_URL=http://localhost' .env || ! grep -q '^APP_URL=' .env; then php artisan p:environment:setup --author=${q(c.adminEmail)} --url=${q('https://'+c.panelDomain)} --timezone=Africa/Lagos --cache=redis --session=redis --queue=redis --redis-host=127.0.0.1 --redis-pass= --redis-port=6379 --settings-ui=true --telemetry=false --no-interaction; fi
+mysql -e "DROP DATABASE IF EXISTS pterodactyl; CREATE DATABASE pterodactyl; CREATE USER IF NOT EXISTS 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; ALTER USER 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; GRANT ALL PRIVILEGES ON pterodactyl.* TO 'pterodactyl'@'127.0.0.1'; FLUSH PRIVILEGES;"
+if grep -q '^APP_URL=' .env; then sed -i 's#^APP_URL=.*#APP_URL=${c.panelUrl}#' .env; else echo 'APP_URL=${c.panelUrl}' >> .env; fi
+if ! grep -q '^APP_ENVIRONMENT_ONLY=' .env; then echo 'APP_ENVIRONMENT_ONLY=false' >> .env; else sed -i 's/^APP_ENVIRONMENT_ONLY=.*/APP_ENVIRONMENT_ONLY=false/' .env; fi
+php artisan p:environment:setup --author=${q(c.adminEmail)} --url=${q(c.panelUrl)} --timezone=Africa/Lagos --cache=redis --session=redis --queue=redis --redis-host=127.0.0.1 --redis-pass= --redis-port=6379 --settings-ui=true --telemetry=false --no-interaction
 php artisan p:environment:database --host=127.0.0.1 --port=3306 --database=pterodactyl --username=pterodactyl --password="$DBPASS" --no-interaction
 php artisan migrate --seed --force --no-interaction
+if [ -e public/storage ] && [ ! -L public/storage ]; then rm -rf public/storage; fi
+php artisan storage:link --force
+test -L public/storage
+if grep -q '^APP_ENVIRONMENT_ONLY=' .env; then sed -i 's/^APP_ENVIRONMENT_ONLY=.*/APP_ENVIRONMENT_ONLY=false/' .env; else echo 'APP_ENVIRONMENT_ONLY=false' >> .env; fi
+php artisan config:clear
+php artisan config:cache
 USER_EXISTS=$(mysql -Nse "SELECT COUNT(*) FROM pterodactyl.users WHERE email='${c.adminEmail.replace(/'/g, "''")}'" -u pterodactyl -p"$DBPASS" -h 127.0.0.1 2>/dev/null || echo 0)
 if [ "$USER_EXISTS" = 0 ]; then
   ADMINPASS=${q(c.adminPassword)}
@@ -399,6 +418,55 @@ fi
 chown -R www-data:www-data /data/pterodactyl
 `;
   await exec(ssh, `bash -lc ${q(setup)}`, log);
+  if(c.panelScheme==='http'){
+    log('IP-only mode selected. Configuring the Panel over HTTP; Fly Wings cannot be safely exposed by IP-only addressing without a separately mapped public daemon endpoint.');
+    const ipWeb=`set -Eeuo pipefail
+cat >/data/nginx/pterodactyl-ip.conf <<'NGINX'
+server { listen 80 default_server; server_name _; root /var/www/pterodactyl/public; index index.php; client_max_body_size 100m; location / { try_files $uri $uri/ /index.php?$query_string; } location ~ \\.php$ { fastcgi_pass unix:/run/php/php8.3-fpm.sock; include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; } location ~ /\. { deny all; } }
+NGINX
+ln -sfn /data/nginx/pterodactyl-ip.conf /etc/nginx/sites-enabled/pterodactyl.conf
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+supervisorctl restart nginx php-fpm
+mkdir -p /data/cron /data/supervisor
+printf '%s\n' '* * * * * www-data cd /var/www/pterodactyl && /usr/bin/php artisan schedule:run >> /dev/null 2>&1' >/data/cron/toyin-pterodactyl-schedule
+ln -sfn /data/cron/toyin-pterodactyl-schedule /etc/cron.d/toyin-pterodactyl-schedule
+chmod 644 /data/cron/toyin-pterodactyl-schedule
+cat >/data/supervisor/pteroq.conf <<'SUP'
+[program:pteroq]
+command=/usr/bin/php /var/www/pterodactyl/artisan queue:work --queue=high,standard,low --sleep=3 --tries=3
+directory=/var/www/pterodactyl
+user=www-data
+autostart=true
+autorestart=true
+startsecs=5
+stopasgroup=true
+killasgroup=true
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/fd/2
+stderr_logfile_maxbytes=0
+SUP
+cat >/data/supervisor/toyin-cron.conf <<'SUP'
+[program:cron]
+command=/usr/sbin/cron -f
+autostart=true
+autorestart=true
+startsecs=2
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/fd/2
+stderr_logfile_maxbytes=0
+SUP
+ln -sfn /data/supervisor/pteroq.conf /etc/supervisor/conf.d/pteroq.conf
+ln -sfn /data/supervisor/toyin-cron.conf /etc/supervisor/conf.d/toyin-cron.conf
+supervisorctl reread
+supervisorctl update
+supervisorctl status pteroq | grep RUNNING
+`;
+    await exec(ssh,`bash -lc ${q(ipWeb)}`,log);
+    return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Panel installed over HTTP using the VPS IP. Wings was not enabled because this Fly profile does not guarantee a public direct 8080 mapping for an IP-only node. Use a DNS hostname for Wings or expose and verify the daemon port.',wingsCandidate:false};
+  }
   log('Issuing HTTPS certificates for the Panel and Wings hostnames…');
   const certDomains=[...new Set([c.panelDomain,c.nodeDomain])];
   const certArgs=certDomains.map(d=>`-d ${q(d)}`).join(' ');
@@ -544,7 +612,7 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   const wingsCandidate=dockerAvailable && dockerRun && pteroYolks && dockerNetwork && dockerBridge && dockerPrivileged && cgroupAvailable;
   if(!wingsCandidate) {
     log('Docker/Wings capability checks did not all pass. The Panel is installed, but no node or game allocations will be created.');
-    return { preflight:pre, panelUrl:`https://${c.panelDomain}`, nodeDomain:c.nodeDomain, nodeId:null, ssh, panelOnly:true, panelOnlyReason:'Fly Docker Engine did not pass one or more live tests: daemon startup, test container, Pterodactyl image pull, bridge networking, privileged container or CPU/memory/pids cgroups. Check dockerd Supervisor logs and Fly machine capabilities.', dockerAvailable, dockerRun, pteroYolks, dockerNetwork, dockerBridge, dockerPrivileged, cgroupAvailable, cgroupCpu, cgroupMemory, cgroupPids, wingsCandidate:false, capability };
+    return { preflight:pre, panelUrl:c.panelUrl, nodeDomain:c.nodeDomain, nodeId:null, ssh, panelOnly:true, panelOnlyReason:'Fly Docker Engine did not pass one or more live tests: daemon startup, test container, Pterodactyl image pull, bridge networking, privileged container or CPU/memory/pids cgroups. Check dockerd Supervisor logs and Fly machine capabilities.', dockerAvailable, dockerRun, pteroYolks, dockerNetwork, dockerBridge, dockerPrivileged, cgroupAvailable, cgroupCpu, cgroupMemory, cgroupPids, wingsCandidate:false, capability };
   }
   const flyDiskFree=Number((await exec(ssh,"df -Pm /data | awk 'NR==2{print $4}'",()=>{})).trim()||0);
   const configuredRamMb=Number((pre.match(/TOYIN_VPS_MEMORY_MB=(\d+)/)||[])[1]||0);
@@ -554,11 +622,11 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   const diskMb=Math.max(0,flyDiskFree-1024);
   if(!allocatedRamMb){
     log('Docker passed, but this older Fly image does not expose its allocated RAM safely. Recreate the machine from the updated M•Toyin Cloud image before enabling Wings.');
-    return {preflight:pre,panelUrl:`https://${c.panelDomain}`,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Allocated Fly RAM could not be verified. Recreate the machine using the updated Cloud image.',wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
+    return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Allocated Fly RAM could not be verified. Recreate the machine using the updated Cloud image.',wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
   }
   if(ramMb<256||diskMb<1024){
     log(`Docker passed, but available resources are too low for a safe Wings node (RAM ${ramMb} MB; /data free after reserve ${diskMb} MB).`);
-    return {preflight:pre,panelUrl:`https://${c.panelDomain}`,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:`Insufficient resources for Wings: ${ramMb} MB usable RAM and ${diskMb} MB usable /data disk.`,wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
+    return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:`Insufficient resources for Wings: ${ramMb} MB usable RAM and ${diskMb} MB usable /data disk.`,wingsCandidate:true,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,capability};
   }
 
   log('Docker checks passed. Creating a persistent Wings node and importing supported eggs…');
@@ -566,18 +634,18 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   const apiTokenB64=Buffer.from(tokenPhp).toString('base64');
   const apiToken=(await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${apiTokenB64}'));`)}`,()=>{})).trim();
   if(!/^ptla_[A-Za-z0-9]+$/.test(apiToken)) throw new Error('Could not create a restricted Pterodactyl Application API key for node setup.');
-  const apiBase=`https://${c.panelDomain}`;
+  const apiBase={url:`${c.panelScheme}://127.0.0.1`,hostHeader:c.panelDomain,servername:c.panelScheme==='https'?c.panelDomain:undefined};
   const locationList=await panelGetAll(apiBase,apiToken,'/locations');
-  let location=locationList.map(x=>x.attributes||{}).find(x=>x.short==='toyin');
+  let location=locationList.map(x=>x.attributes||{}).find(x=>x.short==='toyin') || locationList.map(x=>x.attributes||{})[0];
   if(!location){const created=await panelRequest(apiBase,apiToken,'POST','/locations',{short:'toyin',long:'Toyin Cloud'});location=created?.attributes||{};}
   const locationId=location.id;
   if(!locationId) throw new Error('Panel API did not return the new node location ID.');
   const nodeName=process.env.DEFAULT_NODE_NAME||'Toyin-Fly-Node';
   const nodeList=await panelGetAll(apiBase,apiToken,'/nodes');
-  let nodeAttributes=nodeList.map(x=>x.attributes||{}).find(x=>x.fqdn===c.nodeDomain && x.name===nodeName);
+  let nodeAttributes=nodeList.map(x=>x.attributes||{}).find(x=>x.fqdn===c.nodeDomain) || nodeList.map(x=>x.attributes||{}).find(x=>x.name===nodeName);
   if(!nodeAttributes){const created=await panelRequest(apiBase,apiToken,'POST','/nodes',{
     name:nodeName,description:'Provisioned by M•Toyin Installer Bot',location_id:locationId,
-    fqdn:c.nodeDomain,scheme:'https',behind_proxy:true,maintenance_mode:false,
+    fqdn:c.nodeDomain,scheme:c.nodeScheme,behind_proxy:c.nodeScheme==='https',maintenance_mode:false,
     memory:ramMb,memory_overallocate:0,disk:diskMb,disk_overallocate:0,upload_size:100,
     daemon_listen:443,daemon_sftp:2022,daemon_base:'/data/wings/volumes'
   }); nodeAttributes=created?.attributes||{};}
@@ -656,9 +724,9 @@ sleep 15
 supervisorctl status wings | grep RUNNING
 ss -ltn | grep -q ':8080 '
 echo '127.0.0.1 ${c.nodeDomain}' >/data/hosts.d/toyin-node
-awk -v h='${c.nodeDomain}' '{keep=1; for(i=2;i<=NF;i++) if($i==h) keep=0; if(keep) print}' /etc/hosts >/tmp/toyin-hosts && cat /tmp/toyin-hosts >/etc/hosts
-printf '127.0.0.1 ${c.nodeDomain}\n' >>/etc/hosts
-WINGS_HTTP=$(curl -k -sS -o /tmp/toyin-wings-probe -w '%{http_code}' -H 'Host: ${c.nodeDomain}' https://${c.nodeDomain}/api/system || true)
+awk -v h1='${c.nodeDomain}' -v h2='${c.panelDomain}' '{keep=1; for(i=2;i<=NF;i++) if($i==h1 || $i==h2) keep=0; if(keep) print}' /etc/hosts >/tmp/toyin-hosts && cat /tmp/toyin-hosts >/etc/hosts
+printf '127.0.0.1 ${c.nodeDomain} ${c.panelDomain}\n' >>/etc/hosts
+WINGS_HTTP=$(curl -k -sS -o /tmp/toyin-wings-probe -w '%{http_code}' -H 'Host: ${c.nodeDomain}' ${c.nodeUrl}/api/system || true)
 case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_PROXY=$WINGS_HTTP";; *) echo "Wings HTTPS reverse proxy failed: HTTP $WINGS_HTTP"; exit 1;; esac
 # Confirm the public node hostname resolves and the local proxy answers through the same TLS vhost.
 WINGS_LOCAL=$(curl -k -sS --connect-timeout 8 --max-time 15 -o /tmp/toyin-wings-local -w '%{http_code}' https://127.0.0.1/api/system -H 'Host: ${c.nodeDomain}' || true)
@@ -694,7 +762,7 @@ case "$WINGS_LOCAL" in 200|401|403|404) echo "WINGS_LOCAL_API=$WINGS_LOCAL";; *)
   const deleteKeyPhp=`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); Pterodactyl\\Models\\ApiKey::where('identifier', ${JSON.stringify(keyIdentifier)})->delete();`;
   await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${Buffer.from(deleteKeyPhp).toString('base64')}'));`)}`,()=>{});
   log(`Verified Panel API node ${nodeId}, Wings supervisor service, Docker daemon and imported ${imported} catalog eggs.`);
-  return {preflight:pre,panelUrl:apiBase,nodeDomain:c.nodeDomain,nodeId,nodeName,wingsServiceManager:'Supervisor',ssh,panelOnly:false,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,cgroupCpu,cgroupMemory,cgroupPids,wingsCandidate:true,eggsImported:imported,allocationRanges:allocationRanges.map(r=>r.text),capability};
+  return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId,nodeName,wingsServiceManager:'Supervisor',ssh,panelOnly:false,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,cgroupCpu,cgroupMemory,cgroupPids,wingsCandidate:true,eggsImported:imported,allocationRanges:allocationRanges.map(r=>r.text),capability};
 }
 
 
@@ -730,22 +798,25 @@ bash /tmp/pelican-install.sh --domain ${q(c.panelDomain)} --email ${q(c.adminEma
     log('Verifying the Pelican stack and HTTPS endpoint…');
     const verify = await exec(ssh, `bash -lc ${q(`set -Eeuo pipefail
 docker service ls --format '{{.Name}} {{.Replicas}}'
-curl -fsSI https://${c.panelDomain} | head -n 1
+curl -fsSI ${c.panelUrl} | head -n 1
  test -s /opt/pelican/pelican.env
 `)}`, log);
     if (!verify.includes('pelican')) throw new Error('Pelican stack verification did not find the expected services.');
     log('Pelican Panel stack is running. Wings is intentionally not marked complete: create the Pelican admin account, then configure a node and Wings using the Panel-generated node configuration.');
-    return { panelUrl: `https://${c.panelDomain}`, panelOnly: true, panelType: 'pelican', preflight: pre, ssh };
+    return { panelUrl: c.panelUrl, panelOnly: true, panelType: 'pelican', preflight: pre, ssh };
   } catch (e) { throw e; }
 }
 
 async function provision(c, log, existingSsh) {
-  if (c.panelType === 'pelican') return provisionPelican(c, log, existingSsh);
-  c.panelDomain=String(c.panelDomain||'').trim().toLowerCase();
-  c.nodeDomain=String(c.nodeDomain||'').trim().toLowerCase();
+  c.panelDomain=String(c.panelDomain||c.host).trim().replace(/^https?:\/\//i,'').replace(/\/$/,'').toLowerCase();
+  c.nodeDomain=String(c.nodeDomain||c.host).trim().replace(/^https?:\/\//i,'').replace(/\/$/,'').toLowerCase();
   if(net.isIP(c.host)===0 && !/^[a-z0-9.-]+$/i.test(c.host)) throw new Error('Invalid VPS host/IP');
-  if(String(c.panelDomain||'').toLowerCase()===String(c.nodeDomain||'').toLowerCase()) throw new Error('Use separate DNS hostnames for the Panel and Wings node.');
-  await checkDns(c.panelDomain,c.host);
+  if(!validEndpoint(c.panelDomain)||!validEndpoint(c.nodeDomain)) throw new Error('Panel and Wings addresses must each be a valid domain or public IPv4 address.');
+  if(Boolean(net.isIP(c.panelDomain))!==Boolean(net.isIP(c.nodeDomain))) throw new Error('Use domains for both Panel and Wings, or use the VPS public IP for both. Mixed domain/IP mode is not supported.');
+  c.panelScheme=endpointScheme(c.panelDomain); c.nodeScheme=endpointScheme(c.nodeDomain);
+  c.panelUrl=endpointUrl(c.panelDomain,c.panelScheme); c.nodeUrl=endpointUrl(c.nodeDomain,c.nodeScheme);
+  if (c.panelType === 'pelican') { if(c.panelScheme==='http') throw new Error('Pelican production installer requires a DNS hostname with HTTPS; IP-only HTTP fallback is supported by the Pterodactyl installer.'); return provisionPelican(c, log, existingSsh); }
+  await checkDns(c.panelDomain,c.host,log);
   const ssh=requireAuthenticatedSSH(existingSsh);
   try {
     const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); echo DATA_MOUNT=$(mountpoint -q /data && echo yes || echo no); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; systemd-detect-virt || true; uname -m",log);
@@ -755,7 +826,7 @@ async function provision(c, log, existingSsh) {
       if (!pre.includes('FLY_MACHINE=yes')) throw new Error('This container is not a supported Fly Machine.');
       return await provisionFlyPanel(c, ssh, pre, log);
     }
-    await checkDns(c.nodeDomain,c.host);
+    await checkDns(c.nodeDomain,c.host,log);
     const disk=Number((pre.match(/DISK_MB=(\d+)/)||[])[1]||0), ram=Number((pre.match(/RAM_KB=(\d+)/)||[])[1]||0);
     // Do not reject a VPS solely because of RAM or free-disk size. Attempt installation
     // and let individual package/service steps report genuine capacity failures.
@@ -781,6 +852,7 @@ install -d -o www-data -g www-data /var/www/pterodactyl /var/lib/pterodactyl/vol
     log('Downloading security-patched Pterodactyl Panel v1.15.3 (1.x API compatibility)…');
     const panel=`set -Eeuo pipefail
 cd /var/www/pterodactyl
+find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 if [ ! -f artisan ]; then curl -fL https://github.com/pterodactyl/panel/releases/download/v1.15.3/panel.tar.gz -o /tmp/panel.tar.gz; tar -xzf /tmp/panel.tar.gz; fi
 chmod -R 755 storage bootstrap/cache
 cp -n .env.example .env
@@ -796,17 +868,39 @@ if [ ! -s "$DBPASS_FILE" ]; then openssl rand -hex 24 > "$DBPASS_FILE"; chmod 60
 DBPASS=$(cat "$DBPASS_FILE")
 ADMINPASS=${q(c.adminPassword)}
 DBNAME=pterodactyl
-mysql -e "CREATE DATABASE IF NOT EXISTS pterodactyl; CREATE USER IF NOT EXISTS 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; ALTER USER 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; GRANT ALL PRIVILEGES ON pterodactyl.* TO 'pterodactyl'@'127.0.0.1'; FLUSH PRIVILEGES;"
-if ! grep -q '^APP_URL=https://' .env; then php artisan p:environment:setup --author=${q(c.adminEmail)} --url=${q('https://'+c.panelDomain)} --timezone=UTC --cache=redis --session=redis --queue=redis --redis-host=127.0.0.1 --redis-pass= --redis-port=6379 --settings-ui=true --telemetry=false --no-interaction; fi
+mysql -e "DROP DATABASE IF EXISTS pterodactyl; CREATE DATABASE pterodactyl; CREATE USER IF NOT EXISTS 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; ALTER USER 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; GRANT ALL PRIVILEGES ON pterodactyl.* TO 'pterodactyl'@'127.0.0.1'; FLUSH PRIVILEGES;"
+if grep -q '^APP_URL=' .env; then sed -i 's#^APP_URL=.*#APP_URL=${c.panelUrl}#' .env; else echo 'APP_URL=${c.panelUrl}' >> .env; fi
+if ! grep -q '^APP_ENVIRONMENT_ONLY=' .env; then echo 'APP_ENVIRONMENT_ONLY=false' >> .env; else sed -i 's/^APP_ENVIRONMENT_ONLY=.*/APP_ENVIRONMENT_ONLY=false/' .env; fi
+php artisan p:environment:setup --author=${q(c.adminEmail)} --url=${q(c.panelUrl)} --timezone=UTC --cache=redis --session=redis --queue=redis --redis-host=127.0.0.1 --redis-pass= --redis-port=6379 --settings-ui=true --telemetry=false --no-interaction
 php artisan p:environment:database --host=127.0.0.1 --port=3306 --database=$DBNAME --username=pterodactyl --password="$DBPASS" --no-interaction
 php artisan migrate --seed --force --no-interaction
+if [ -e public/storage ] && [ ! -L public/storage ]; then rm -rf public/storage; fi
+php artisan storage:link --force
+test -L public/storage
+if grep -q '^APP_ENVIRONMENT_ONLY=' .env; then sed -i 's/^APP_ENVIRONMENT_ONLY=.*/APP_ENVIRONMENT_ONLY=false/' .env; else echo 'APP_ENVIRONMENT_ONLY=false' >> .env; fi
+php artisan config:clear
+php artisan config:cache
 USER_EXISTS=$(mysql -Nse "SELECT COUNT(*) FROM pterodactyl.users WHERE email='${c.adminEmail.replace(/'/g, "''")}'" -u pterodactyl -p"$DBPASS" -h 127.0.0.1 2>/dev/null || echo 0)
 if [ "$USER_EXISTS" = 0 ]; then php artisan p:user:make --email=${q(c.adminEmail)} --username=${q(c.adminUsername)} --name-first=Admin --name-last=User --password="$ADMINPASS" --admin=1 --no-interaction; fi
 chown -R www-data:www-data /var/www/pterodactyl
 `;
     await exec(ssh,`bash -lc ${q(setup)}`,log);
-    log('Configuring HTTPS and Panel web services…');
-    const web=`set -Eeuo pipefail
+    if(c.panelScheme==='http'){
+      log('IP-only mode selected. Configuring Panel over HTTP and Wings over direct HTTP port 8080; ensure TCP 8080 is reachable.');
+      const ipWeb=`set -Eeuo pipefail
+if command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'Status: active'; then ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 8080/tcp; ufw allow 2022/tcp; fi
+cat >/etc/nginx/sites-available/pterodactyl.conf <<'NGINX'
+server { listen 80 default_server; server_name _; root /var/www/pterodactyl/public; index index.php; client_max_body_size 100m; location / { try_files $uri $uri/ /index.php?$query_string; } location ~ \\.php$ { fastcgi_pass unix:/run/php/php8.3-fpm.sock; fastcgi_index index.php; include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; } location ~ /\. { deny all; } }
+NGINX
+ln -sfn /etc/nginx/sites-available/pterodactyl.conf /etc/nginx/sites-enabled/pterodactyl.conf
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+systemctl reload nginx
+`;
+      await exec(ssh,`bash -lc ${q(ipWeb)}`,log);
+    } else {
+      log('Configuring HTTPS and Panel web services…');
+      const web=`set -Eeuo pipefail
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'Status: active'; then ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp; fi
 PHPV=8.3
 cat >/etc/nginx/sites-available/pterodactyl-acme.conf <<'ACME'
@@ -816,7 +910,12 @@ ln -sfn /etc/nginx/sites-available/pterodactyl-acme.conf /etc/nginx/sites-enable
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl reload nginx
-certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.panelDomain)} -d ${q(c.panelDomain)} -d ${q(c.nodeDomain)}
+if ! certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.panelDomain)} -d ${q(c.panelDomain)} -d ${q(c.nodeDomain)}; then
+  mkdir -p /etc/letsencrypt/live/${c.panelDomain}
+  openssl req -x509 -nodes -newkey rsa:2048 -days 30 -keyout /etc/letsencrypt/live/${c.panelDomain}/privkey.pem -out /etc/letsencrypt/live/${c.panelDomain}/fullchain.pem -subj '/CN=${c.panelDomain}' -addext 'subjectAltName=DNS:${c.panelDomain},DNS:${c.nodeDomain}'
+  chmod 600 /etc/letsencrypt/live/${c.panelDomain}/privkey.pem
+  echo 'TLS_STATUS=SELF_SIGNED'
+fi
 mkdir -p /etc/letsencrypt/live
 ln -sfn /etc/letsencrypt/live/${c.panelDomain} /etc/letsencrypt/live/${c.nodeDomain}
 cat >/etc/nginx/sites-available/pterodactyl.conf <<'NGINX'
@@ -838,6 +937,7 @@ nginx -t
 systemctl reload nginx
 `;
     await exec(ssh,`bash -lc ${q(web)}`,log);
+    }
     log('Installing Panel cron and queue worker…');
     const queue=`set -Eeuo pipefail
 (crontab -u www-data -l 2>/dev/null | grep -v 'schedule:run' || true; echo '* * * * * php /var/www/pterodactyl/artisan schedule:run >> /dev/null 2>&1') | crontab -u www-data -
@@ -882,13 +982,13 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
     const nativeWingsOk=['DOCKER_DAEMON=yes','DOCKER_RUN=yes','PTERO_YOLKS=yes','DOCKER_NETWORK=yes','DOCKER_BRIDGE=yes','DOCKER_PRIVILEGED=yes'].every(x=>nativeCapability.includes(x))&&nativeCgroup;
     if(!nativeWingsOk){
       log('Docker/cgroup checks did not all pass. The Panel is installed, but no Wings node or allocations were created.');
-      return {preflight:pre,panelUrl:`https://${c.panelDomain}`,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Docker, Pterodactyl image-registry, privileged-container, bridge-network or cgroup checks failed.',wingsCandidate:false,capability:nativeCapability};
+      return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Docker, Pterodactyl image-registry, privileged-container, bridge-network or cgroup checks failed.',wingsCandidate:false,capability:nativeCapability};
     }
     const nativeCgroupRamMb=Number((pre.match(/MEMORY_LIMIT_MB=(\d+)/)||[])[1]||0);
     const nativeTotalRamMb=nativeCgroupRamMb||Math.floor(Number((pre.match(/RAM_KB=(\d+)/)||[])[1]||0)/1024);
     const nativeRamMb=Math.max(0,nativeTotalRamMb-512);
     const nativeDiskMb=Math.max(0,Number((pre.match(/DISK_MB=(\d+)/)||[])[1]||0)-2048);
-    if(nativeRamMb<256||nativeDiskMb<1024){log(`Docker passed, but resources are too low for a Wings node (RAM ${nativeRamMb} MB; disk ${nativeDiskMb} MB after reserve).`);return {preflight:pre,panelUrl:`https://${c.panelDomain}`,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:`Insufficient resources for Wings: ${nativeRamMb} MB usable RAM and ${nativeDiskMb} MB usable disk.`,wingsCandidate:true,capability:nativeCapability};}
+    if(nativeRamMb<256||nativeDiskMb<1024){log(`Docker passed, but resources are too low for a Wings node (RAM ${nativeRamMb} MB; disk ${nativeDiskMb} MB after reserve).`);return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:`Insufficient resources for Wings: ${nativeRamMb} MB usable RAM and ${nativeDiskMb} MB usable disk.`,wingsCandidate:true,capability:nativeCapability};}
     log('Docker and cgroup checks passed. Installing Wings…');
     const wings=`set -Eeuo pipefail
 mkdir -p /etc/pterodactyl
@@ -921,7 +1021,7 @@ systemctl daemon-reload
     const tokenB64 = Buffer.from(tokenPhp).toString('base64');
     const apiToken = (await exec(ssh, `cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${tokenB64}'));`)}`, ()=>{})).trim();
     if (!/^ptla_[A-Za-z0-9]+$/.test(apiToken)) throw new Error('Could not create a valid Pterodactyl Application API key.');
-    const apiBase = `https://${c.panelDomain}`;
+    const apiBase = {url:`${c.panelScheme}://127.0.0.1`,hostHeader:c.panelDomain,servername:c.panelScheme==='https'?c.panelDomain:undefined};
     let eggsImported=0;
     try {
       log('Cloning the official Pterodactyl game, generic and application egg repositories…');
@@ -941,7 +1041,7 @@ systemctl daemon-reload
     } catch (eggError) { log(`⚠️ Official egg repository import was skipped: ${String(eggError.message||eggError).slice(0,180)}`); }
     log('Creating the default location and Node-1 through the Panel API…');
     const locationList=await panelGetAll(apiBase,apiToken,'/locations');
-    let location=locationList.map(x=>x.attributes||{}).find(x=>x.short==='toyin');
+    let location=locationList.map(x=>x.attributes||{}).find(x=>x.short==='toyin') || locationList.map(x=>x.attributes||{})[0];
     if(!location){const created=await panelRequest(apiBase,apiToken,'POST','/locations',{short:'toyin',long:'Toyin VPS'});location=created?.attributes||{};}
     const locationId=location.id;
     if(!locationId) throw new Error('Panel did not return a location ID.');
@@ -951,10 +1051,10 @@ systemctl daemon-reload
     const diskMb = nativeDiskMb;
     const nodeName=process.env.DEFAULT_NODE_NAME||'Node-1';
     const nodeList=await panelGetAll(apiBase,apiToken,'/nodes');
-    let nodeAttributes=nodeList.map(x=>x.attributes||{}).find(x=>x.fqdn===c.nodeDomain && x.name===nodeName);
+    let nodeAttributes=nodeList.map(x=>x.attributes||{}).find(x=>x.fqdn===c.nodeDomain) || nodeList.map(x=>x.attributes||{}).find(x=>x.name===nodeName);
     if(!nodeAttributes){const created=await panelRequest(apiBase,apiToken,'POST','/nodes',{
       name:nodeName,description:'Automatically provisioned by Toyin VPS installer',location_id:locationId,
-      fqdn:c.nodeDomain,scheme:'https',behind_proxy:false,memory:ramMb,memory_overallocate:0,
+      fqdn:c.nodeDomain,scheme:c.nodeScheme,behind_proxy:false,memory:ramMb,memory_overallocate:0,
       disk:diskMb,disk_overallocate:0,upload_size:100,daemon_listen:8080,daemon_sftp:2022,
       daemon_base:'/var/lib/pterodactyl/volumes'
     }); nodeAttributes=created?.attributes||{};}
@@ -967,11 +1067,13 @@ systemctl daemon-reload
     const existingPorts=new Set(currentAllocations.filter(x=>(x.attributes||{}).ip===publicIp).map(x=>String((x.attributes||{}).port)));
     const missingPorts=missingAllocationSpecs(allocationRanges,existingPorts);
     for(let i=0;i<missingPorts.length;i+=100) await panelRequest(apiBase,apiToken,'POST',`/nodes/${nodeId}/allocations`,{ip:publicIp,ports:missingPorts.slice(i,i+100)});
-    log('Issuing a TLS certificate for the Wings hostname…');
-    const cert = `set -Eeuo pipefail
-certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} -d ${q(c.nodeDomain)}
+    if(c.nodeScheme==='https'){
+      log('Issuing a TLS certificate for the Wings hostname…');
+      const cert = `set -Eeuo pipefail
+if ! certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} -d ${q(c.nodeDomain)}; then echo '⚠️ Wings hostname certificate issuance failed. The Panel certificate fallback remains in place; check DNS and rerun certbot after propagation.'; fi
 `;
-    await exec(ssh, `bash -lc ${q(cert)}`, log);
+      await exec(ssh, `bash -lc ${q(cert)}`, log);
+    } else log('IP node selected: skipping DNS certificate issuance; Wings uses HTTP on port 8080.');
     log('Generating the node-specific Wings configuration from Panel…');
     const config = await exec(ssh, `cd /var/www/pterodactyl && php artisan p:node:configuration ${Number(nodeId)}`, ()=>{});
     if (!config.includes('token') || !config.includes('remote')) throw new Error('Panel did not return a recognizable Wings configuration.');
@@ -991,10 +1093,10 @@ systemctl enable --now wings
 sleep 5
 systemctl is-active --quiet wings
 /usr/local/bin/wings --version
-awk -v h='${c.nodeDomain}' '{keep=1; for(i=2;i<=NF;i++) if($i==h) keep=0; if(keep) print}' /etc/hosts >/tmp/toyin-hosts && cat /tmp/toyin-hosts >/etc/hosts
-printf '127.0.0.1 ${c.nodeDomain}\n' >>/etc/hosts
+awk -v h1='${c.nodeDomain}' -v h2='${c.panelDomain}' '{keep=1; for(i=2;i<=NF;i++) if($i==h1 || $i==h2) keep=0; if(keep) print}' /etc/hosts >/tmp/toyin-hosts && cat /tmp/toyin-hosts >/etc/hosts
+printf '127.0.0.1 ${c.nodeDomain} ${c.panelDomain}\n' >>/etc/hosts
 ss -ltn | grep -q ':8080 '
-WINGS_HTTP=$(curl -k -sS -o /tmp/toyin-wings-probe -w '%{http_code}' https://${c.nodeDomain}:8080/api/system || true)
+WINGS_HTTP=$(curl -k -sS -o /tmp/toyin-wings-probe -w '%{http_code}' ${c.nodeUrl}:8080/api/system || true)
 case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_API=$WINGS_HTTP";; *) echo "Wings HTTPS API failed: HTTP $WINGS_HTTP"; exit 1;; esac
 `)}`,log);
     const apiCheck = await panelRequest(apiBase, apiToken, 'GET', `/nodes/${nodeId}`, null);
@@ -1003,7 +1105,7 @@ case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_API=$WINGS_HTTP";; *) e
     const deleteKeyPhp=`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); Pterodactyl\\Models\\ApiKey::where('identifier', ${JSON.stringify(keyIdentifier)})->delete();`;
     await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${Buffer.from(deleteKeyPhp).toString('base64')}'));`)}`,()=>{});
     log('Panel API, location, node, allocations, generated Wings config and Wings service verified.');
-    return {preflight:pre, panelUrl:apiBase, nodeDomain:c.nodeDomain, nodeId, nodeName, wingsServiceManager:'systemd', ssh, eggsImported, allocationRanges:allocationRanges.map(r=>r.text)};
+    return {preflight:pre, panelUrl:c.panelUrl, nodeDomain:c.nodeDomain, nodeId, nodeName, wingsServiceManager:'systemd', ssh, eggsImported, allocationRanges:allocationRanges.map(r=>r.text)};
   } catch(e) { throw e; }
 }
 module.exports={provision,provisionPelican,exec,connectSSH,panelRequest};

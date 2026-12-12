@@ -44,10 +44,10 @@ bot.start(async ctx=>{
  if(await gate(ctx)) await say(ctx,'Choose an action:',Markup.keyboard([['🚀 Install Panel'],['📚 Help']]).resize());
 });
 bot.hears('🔐 Authorize VPS',async ctx=>{if(!await gate(ctx))return;await closeSession(ctx.from.id);sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'Enter VPS HOST IP (public IPv4 address only):');});
-bot.hears('📚 Help',async ctx=>{if(await gate(ctx))await say(ctx,'Press Install Panel, enter VPS SSH details, and the bot will reuse that one authenticated connection for the complete installation. SSH authorization retries for up to 60 seconds.\n\nRequirements: supported Ubuntu/Debian, root SSH access, public DNS A records for panel and node domains, and Docker-capable virtualization. Ports 80/443/2022 and selected game allocations must be reachable; conventional VPS nodes also need 8080/tcp reachable, while the Fly profile proxies public 443 to internal Wings 8080. Fly Machines have only three explicitly mapped game ports in this profile; use a conventional VPS for broad egg/game port coverage.');});
+bot.hears('📚 Help',async ctx=>{if(await gate(ctx))await say(ctx,'Press Install Panel, enter VPS SSH details, and the bot will reuse that one authenticated connection for the complete installation. SSH authorization retries for up to 60 seconds.\n\nRequirements: supported Ubuntu/Debian, root SSH access, and Docker-capable virtualization. Enter separate Panel and Wings domains, or use /skip at both prompts to use the VPS public IP over HTTP. Ports 80/443/2022 and selected game allocations must be reachable; conventional VPS nodes also need 8080/tcp reachable, while the Fly profile proxies public 443 to internal Wings 8080. Fly Machines have only three explicitly mapped game ports in this profile; use a conventional VPS for broad egg/game port coverage.');});
 bot.hears('🚀 Install Panel',async ctx=>{if(!await gate(ctx))return;await closeSession(ctx.from.id);sessions.set(ctx.from.id,{step:'authHost',data:{}});await say(ctx,'🔐 VPS connection\nEnter your VPS public IPv4 address:');});
 bot.action(/^panel_(ptero|pelican)$/,async ctx=>{await ctx.answerCbQuery();const s=sessions.get(ctx.from.id);if(!s||s.step!=='panelType')return;s.data.panelType=ctx.match[1];s.step='panelDomain';await say(ctx,prompts.panelDomain);});
-const prompts={panelType:'Choose what to install on your authorized VPS:',panelDomain:'Enter panel domain (example: panel.example.com):',nodeDomain:'Enter node subdomain (example: node1.example.com):',adminEmail:'Enter admin email (example: name@example.com):',adminUsername:'Enter Panel admin username:',adminPassword:'Enter Panel admin password:',confirmPassword:'Confirm the Panel admin password:'};
+const prompts={panelType:'Choose what to install on your authorized VPS:',panelDomain:'Enter PANEL domain or public VPS IP. Send /skip to use the VPS IP: ',nodeDomain:'Enter separate WINGS subdomain or public VPS IP. Send /skip to use the VPS IP: ',adminEmail:'Enter admin email (example: name@example.com):',adminUsername:'Enter Panel admin username:',adminPassword:'Enter Panel admin password:',confirmPassword:'Confirm the Panel admin password:'};
 const fields=['panelDomain','nodeDomain','adminEmail','adminUsername','adminPassword','confirmPassword'];
 
 function createLiveLog(ctx, chatId, messageId) {
@@ -85,7 +85,7 @@ bot.on('text',async ctx=>{
  if(!await gate(ctx))return;
  const step=s.step, value=ctx.message.text.trim();
  if(value==='/cancel'){await closeSession(id);await say(ctx,'Installation cancelled. Press 🚀 Install Panel to start again.');return;}
- if(value.startsWith('/'))return;
+ if(value.startsWith('/') && value!=='/skip')return;
  if(step==='authHost'&&!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value)){await say(ctx,'Invalid HOST IP. Enter the VPS public IPv4 address, for example 203.0.113.10:');return;}
  if(step==='authHost'){const octets=value.split('.').map(Number);if(octets.some(n=>n>255)){await say(ctx,'Invalid IPv4 address. Enter the VPS HOST IP again:');return;}s.data.host=value;s.step='authPort';await say(ctx,'Enter SSH PORT (22):');return;}
  if(step==='authPort'){const n=Number(value);if(!Number.isInteger(n)||n<1||n>65535){await say(ctx,'Enter a valid SSH port. For your VPS, use 22.');return;}s.data.port=n;s.step='authUsername';await say(ctx,'Enter SSH USERNAME (root):');return;}
@@ -104,7 +104,8 @@ bot.on('text',async ctx=>{
   const emailMatch=d.adminEmail.match(/^([^\s@]+)@([^\s@]+)$/);
   const validEmail=!!emailMatch && emailMatch[1].length<=64 && emailMatch[2].length<=253 && emailMatch[2].includes('.') && emailMatch[2].split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label)) && !emailMatch[1].startsWith('.') && !emailMatch[1].endsWith('.') && !emailMatch[1].includes('..');
   if(!validEmail){s.step='adminEmail';await say(ctx,'That email address is not valid. Please enter your full email, for example owoolaseun9@gmail.com.');return;}
-  if(!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(d.panelDomain)||!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(d.nodeDomain)){await say(ctx,'Use valid fully-qualified domains. Press 🚀 Install Panel to restart.');await closeSession(id);return;}
+  const validEndpoint=v=>/^\d{1,3}(?:\.\d{1,3}){3}$/.test(v)||/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(v);
+  for(const key of ['panelDomain','nodeDomain']){d[key]=String(d[key]||'').trim().replace(/^https?:\/\//i,'').replace(/\/$/,'').toLowerCase()||d.host;if(!validEndpoint(d[key])){await say(ctx,`Invalid ${key==='panelDomain'?'Panel':'Wings'} domain/IP. Enter a valid domain or public IPv4 address; use /skip for VPS IP.`);s.step=key;return;}if(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(d[key])&&d[key].split('.').some(o=>Number(o)>255)){await say(ctx,'Invalid IPv4 address. Enter a valid domain or public IPv4.');s.step=key;return;}}
   const status=await say(ctx,'⏳ Preparing installation…');
   const liveLog=createLiveLog(ctx,id,status.message_id);
   try{
