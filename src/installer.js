@@ -355,6 +355,8 @@ mkdir -p /data/pterodactyl /data/pterodactyl-storage /data/letsencrypt /data/win
 if [ ! -L /etc/letsencrypt ]; then mkdir -p /data/letsencrypt; if [ -d /etc/letsencrypt ]; then cp -a /etc/letsencrypt/. /data/letsencrypt/ 2>/dev/null || true; rm -rf /etc/letsencrypt; fi; ln -s /data/letsencrypt /etc/letsencrypt; fi
 if [ -L /var/www/pterodactyl ]; then rm -f /var/www/pterodactyl; elif [ -d /var/www/pterodactyl ] && [ ! -e /data/pterodactyl/.env ]; then cp -a /var/www/pterodactyl/. /data/pterodactyl/; rm -rf /var/www/pterodactyl; fi
 ln -sfn /data/pterodactyl /var/www/pterodactyl
+# Create standard Wings runtime paths before assigning ownership; fresh Fly images do not have them yet.
+install -d -o www-data -g www-data /var/lib/pterodactyl/volumes /var/log/pterodactyl /var/log/pterodactyl/wings
 chown -R www-data:www-data /data/pterodactyl /data/pterodactyl-storage /var/lib/pterodactyl /var/log/pterodactyl
 `;
   await exec(ssh, `bash -lc ${q(prep)}`, log);
