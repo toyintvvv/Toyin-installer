@@ -725,8 +725,21 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   };
   if(!nodeAttributes){const created=await panelRequest(apiBase,apiToken,'POST','/nodes',nodePayload);nodeAttributes=created?.attributes||{};}
   else {
-    const changed=await panelRequest(apiBase,apiToken,'PATCH',`/nodes/${nodeAttributes.id}`,nodePayload);
-    nodeAttributes=changed?.attributes||nodeAttributes;
+    try {
+      const changed=await panelRequest(apiBase,apiToken,'PATCH',`/nodes/${nodeAttributes.id}`,nodePayload);
+      nodeAttributes=changed?.attributes||nodeAttributes;
+    } catch (patchError) {
+      // Pterodactyl persists the node row before trying to write config.yml
+      // through its daemon-config updater. On Fly/NAT machines that remote
+      // write commonly fails because the daemon is not yet running/reachable.
+      // The HTTP 400 therefore does not mean the DB update rolled back.
+      const message=String(patchError?.message||patchError);
+      if (!message.includes('ConfigurationNotPersistedException')) throw patchError;
+      log('Panel saved the node settings but could not push config.yml automatically. Continuing with the supported SSH-based manual Wings config generation and persistence.');
+      const refreshed=await panelRequest(apiBase,apiToken,'GET',`/nodes/${nodeAttributes.id}`,null);
+      if(Number(refreshed?.attributes?.id)!==Number(nodeAttributes.id)) throw new Error('Panel did not retain the Node-1 update after ConfigurationNotPersistedException.');
+      nodeAttributes=refreshed.attributes;
+    }
   }
   const nodeId=nodeAttributes.id;
   if(!nodeId) throw new Error('Panel API did not return a Wings node ID.');
@@ -1130,9 +1143,13 @@ systemctl daemon-reload
       const skipped=Number((genericEggResult.match(/SKIPPED=(\d+)/)||[])[1]||0);
       const failed=Number((genericEggResult.match(/FAILED=(\d+)/)||[])[1]||0);
       const imageCount=Number((genericEggResult.match(/IMAGES=(\d+)/)||[])[1]||0);
-      if(eggsImported===0) throw new Error(`No official eggs were imported (skipped ${skipped}, failed ${failed}).`);
-      log(`Official catalog: ${catalogTotal} valid JSON files; ${eggsImported} eggs imported; ${imageCount} Docker image references registered; ${skipped} skipped; ${failed} failed.`);
-    } catch (eggError) { log(`⚠️ Official egg repository import was skipped: ${String(eggError.message||eggError).slice(0,180)}`); }
+      const botsEggCount=Number((genericEggResult.match(/BOTS_EGGS=(\d+)/)||[])[1]||0);
+      if(botsEggCount!==2) throw new Error(`Bots nest verification failed: expected Python Engine and NODE JS, found ${botsEggCount}.`);
+      if(eggsImported===0 && skipped===0) throw new Error(`No official eggs were imported (skipped ${skipped}, failed ${failed}).`);
+      log(`Official catalog: ${catalogTotal} valid JSON files; ${eggsImported} new eggs imported; ${imageCount} Docker image references registered; ${skipped} already-present/unsupported; ${failed} failed. Bots nest verified: Python Engine + NODE JS.`);
+      log('Pre-pulling the default Bots runtime images (Python 3.13 and Node.js 24)…');
+      await exec(ssh,`docker pull ghcr.io/ptero-eggs/yolks:python_3.13 && docker pull ghcr.io/ptero-eggs/yolks:nodejs_24`,log);
+    } catch (eggError) { throw new Error(`Official egg import failed: ${String(eggError.message||eggError).slice(0,500)}`); }
     log('Creating the default location and Node-1 through the Panel API…');
     const locationList=await panelGetAll(apiBase,apiToken,'/locations');
     let location=locationList.map(x=>x.attributes||{}).find(x=>x.short==='toyin') || locationList.map(x=>x.attributes||{})[0];
