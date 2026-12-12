@@ -514,10 +514,21 @@ case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_PROXY=$WINGS_HTTP";; *)
 }
 
 
+
+function requireAuthenticatedSSH(ssh) {
+  if (!ssh || typeof ssh.exec !== 'function') {
+    throw new Error('Missing authenticated SSH connection. Refusing to open another connection.');
+  }
+  if (ssh._sock?.destroyed || ssh._sock?.writable === false) {
+    throw new Error('The original SSH connection has disconnected. Refusing to reconnect.');
+  }
+  return ssh;
+}
+
 async function provisionPelican(c, log, existingSsh) {
   log('Selected Pelican Panel. Checking supported Ubuntu/Debian host and Docker virtualization…');
   await checkDns(c.panelDomain, c.host);
-  const ssh = existingSsh || await connectSSH(c, log);
+  const ssh = requireAuthenticatedSSH(existingSsh);
   try {
     const pre = await exec(ssh, "set -Eeuo pipefail; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo ARCH=$(uname -m); echo VIRT=$(systemd-detect-virt || true); echo SYSTEMD=$([ -d /run/systemd/system ] && echo yes || echo no); command -v docker >/dev/null && docker info >/dev/null 2>&1 && echo DOCKER=yes || echo DOCKER=no; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'", log);
     if (!pre.includes('UID=0')) throw new Error('SSH user must be root.');
@@ -551,7 +562,7 @@ async function provision(c, log, existingSsh) {
   if(net.isIP(c.host)===0 && !/^[a-z0-9.-]+$/i.test(c.host)) throw new Error('Invalid VPS host/IP');
   if(String(c.panelDomain||'').toLowerCase()===String(c.nodeDomain||'').toLowerCase()) throw new Error('Use separate DNS hostnames for the Panel and Wings node.');
   await checkDns(c.panelDomain,c.host);
-  const ssh=existingSsh || await connectSSH(c, log);
+  const ssh=requireAuthenticatedSSH(existingSsh);
   try {
     const pre=await exec(ssh,"set -e; . /etc/os-release; echo OS=$ID VERSION=$VERSION_ID; echo UID=$(id -u); echo PID1=$(cat /proc/1/comm 2>/dev/null || echo unknown); echo DATA_MOUNT=$(mountpoint -q /data && echo yes || echo no); if [ -d /run/systemd/system ]; then echo SYSTEMD_BOOTED=yes; else echo SYSTEMD_BOOTED=no; fi; if [ -n \"$FLY_APP_NAME\" ] || grep -qa '/fly/init' /proc/1/cmdline 2>/dev/null; then echo FLY_MACHINE=yes; else echo FLY_MACHINE=no; fi; command -v curl >/dev/null || true; df -Pm / | awk 'NR==2{print \"DISK_MB=\"$4}'; awk '/MemTotal/{print \"RAM_KB=\"$2}' /proc/meminfo; systemd-detect-virt || true; uname -m",log);
     if(!/(OS=ubuntu VERSION=(22\.04|24\.04|26\.04)|OS=debian VERSION=(12|13))/.test(pre)) throw new Error('Supported OS required: Ubuntu 22.04/24.04/26.04 or Debian 12/13.');
