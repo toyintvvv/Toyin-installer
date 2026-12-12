@@ -39,3 +39,20 @@ VERSION 2.2.2 — LOCATION ID 1 + NODE-1 SERVER READINESS
 - Creates the explicitly mapped Fly TCP/UDP allocations and verifies at least one unassigned allocation before declaring server creation ready.
 - Imports/verifies Bots nest, Python Engine and NODE JS, and pulls their default runtime images.
 - Static syntax checks passed. A fresh-machine deployment and external game/SFTP test are still required; this is not a claim of live production certification.
+
+
+VERSION 2.2.9 — API KEY BOOTSTRAP + FLY WINGS CONFIG PERSISTENCE
+TOYIN PTERODACTYL INSTALLER 2.2.9
+
+Changes in this update
+- Fixes Laravel Application API key creation and temporary-key cleanup by executing base64-transported temporary PHP files instead of nested php -r/eval commands. PHP namespace separators are preserved with String.raw and fully-qualified class names. The Laravel Console Kernel is resolved through the verified Illuminate Contracts binding.
+- Applies the API-key fix to both Fly and conventional VPS provisioning paths.
+- Fixes Fly Wings configuration persistence: /etc/pterodactyl is now a directory-level symlink to /data/wings, so the standard Wings config path and Supervisor working directory resolve to persistent storage.
+- Safely migrates any existing /etc/pterodactyl directory contents into /data/wings without overwriting existing persistent files; the original directory is retained as a timestamped backup under /data/wings.
+- Writes and validates /data/wings/config.yml before Supervisor starts/restarts Wings.
+- Preserves the existing Panel database, APP_KEY, users, nodes, servers, Wings volumes and persistent /data content. No database reset, Panel reinstall, or customer-data deletion is added.
+- Retains existing node PATCH handling for ConfigurationNotPersistedException: re-fetches the node to verify the database update, then generates and persists Wings config through SSH.
+
+Validation
+- JavaScript syntax check is run for src/index.js, src/installer.js and src/store.js.
+- Static inspection only; this archive has not been deployed to a live VPS/Fly machine. A live node-connected check and test server creation are still required.

@@ -1,3 +1,7 @@
+## Version 2.2.9 update
+
+See `UPDATE-2.2.9-API-KEY-AND-FLY-WINGS-PERSISTENCE.txt` for the API-key bootstrap and persistent Fly Wings configuration-path fixes.
+
 # TOYIN PANEL INSTALLER BOT
 
 Independent Telegram bot project. Node.js 20+, no native SQLite modules.
