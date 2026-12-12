@@ -200,6 +200,21 @@ function getAllocationRanges(flyProfile=false, remoteFlyPorts='', requestedFlyPo
 }
 
 const q = s => `'${String(s).replace(/'/g,"'\\''")}'`;
+async function runPanelPhp(ssh, phpSource) {
+  // Execute a real PHP file rather than nested php -r/eval. Base64 transports
+  // namespace separators and quotes without shell/JavaScript escaping damage.
+  const payload = Buffer.from(`<?php\n${phpSource}\n`).toString('base64');
+  const remote = `set -Eeuo pipefail
+cd /var/www/pterodactyl
+tmp=$(mktemp /tmp/toyin-panel-php.XXXXXX.php)
+trap 'rm -f "$tmp"' EXIT
+printf %s ${q(payload)} | base64 -d > "$tmp"
+chmod 600 "$tmp"
+php "$tmp"
+`;
+  return (await exec(ssh, `bash -lc ${q(remote)}`, () => {})).trim();
+}
+
 async function checkDns(domain, host, log=()=>{}) {
   if(net.isIP(domain)) return [domain];
   const records=await dns.resolve4(domain).catch(()=>[]);
@@ -696,9 +711,8 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   }
 
   log('Docker checks passed. Creating a persistent Wings node and importing supported eggs…');
-  const tokenPhp = `require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\Contracts\Console\Kernel::class); $kernel->bootstrap(); $user=Pterodactyl\Models\User::where('email', ${JSON.stringify(c.adminEmail)})->firstOrFail(); $identifier=Pterodactyl\Models\ApiKey::generateTokenIdentifier(Pterodactyl\Models\ApiKey::TYPE_APPLICATION); $secret=Illuminate\Support\Str::random(32); Pterodactyl\Models\ApiKey::forceCreate(['user_id'=>$user->id,'key_type'=>Pterodactyl\Models\ApiKey::TYPE_APPLICATION,'identifier'=>$identifier,'token'=>Illuminate\Support\Facades\Crypt::encryptString($secret),'memo'=>'Toyin automated node provisioning','r_servers'=>0,'r_nodes'=>3,'r_allocations'=>3,'r_users'=>0,'r_locations'=>3,'r_nests'=>0,'r_eggs'=>0,'r_database_hosts'=>0,'r_server_databases'=>0]); echo $identifier.$secret;`;
-  const apiTokenB64=Buffer.from(tokenPhp).toString('base64');
-  const apiToken=(await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${apiTokenB64}'));`)}`,()=>{})).trim();
+  const tokenPhp = String.raw`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(\Illuminate\Contracts\Console\Kernel::class); $kernel->bootstrap(); $user=\Pterodactyl\Models\User::where('email', ${JSON.stringify(c.adminEmail)})->firstOrFail(); $identifier=\Pterodactyl\Models\ApiKey::generateTokenIdentifier(\Pterodactyl\Models\ApiKey::TYPE_APPLICATION); $secret=\Illuminate\Support\Str::random(32); \Pterodactyl\Models\ApiKey::forceCreate(['user_id'=>$user->id,'key_type'=>\Pterodactyl\Models\ApiKey::TYPE_APPLICATION,'identifier'=>$identifier,'token'=>\Illuminate\Support\Facades\Crypt::encryptString($secret),'memo'=>'Toyin automated node provisioning','r_servers'=>0,'r_nodes'=>3,'r_allocations'=>3,'r_users'=>0,'r_locations'=>3,'r_nests'=>0,'r_eggs'=>0,'r_database_hosts'=>0,'r_server_databases'=>0]); echo $identifier.$secret;`;
+  const apiToken=await runPanelPhp(ssh, tokenPhp);
   if(!/^ptla_[A-Za-z0-9]+$/.test(apiToken)) throw new Error('Could not create a restricted Pterodactyl Application API key for node setup.');
   const apiBase={url:`${c.panelScheme}://127.0.0.1`,hostHeader:c.panelDomain,servername:c.panelScheme==='https'?c.panelDomain:undefined};
   const locationList=await panelGetAll(apiBase,apiToken,'/locations');
@@ -759,7 +773,23 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   log(`Verified location ID 1, Node-1 (node ID ${nodeId}), and ${usableAllocations.length} free allocation(s) on ${publicIp}: ${allocationRanges.map(r=>r.text).join(', ')}. These must match Fly Cloud's externally mapped ports. Installing Wings…`);
 
   const wingsInstall=`set -Eeuo pipefail
-mkdir -p /etc/pterodactyl /data/wings/volumes /data/wings/logs /data/wings/archives /data/wings/backups /data/wings/tmp
+mkdir -p /data/wings/volumes /data/wings/logs /data/wings/archives /data/wings/backups /data/wings/tmp
+# Keep the standard Wings config directory backed by the persistent /data volume.
+if [ -L /etc/pterodactyl ]; then
+  current_target=$(readlink -f /etc/pterodactyl || true)
+  if [ "$current_target" != "/data/wings" ]; then rm -f /etc/pterodactyl; ln -s /data/wings /etc/pterodactyl; fi
+elif [ -d /etc/pterodactyl ]; then
+  cp -a -n /etc/pterodactyl/. /data/wings/ 2>/dev/null || true
+  backup="/data/wings/etc-pterodactyl-migration-$(date +%s)"
+  mv /etc/pterodactyl "$backup"
+  ln -s /data/wings /etc/pterodactyl
+elif [ -e /etc/pterodactyl ]; then
+  echo "/etc/pterodactyl exists but is not a directory or symlink"; exit 1
+else
+  ln -s /data/wings /etc/pterodactyl
+fi
+test "$(readlink -f /etc/pterodactyl)" = "/data/wings"
+
 ARCH=$(uname -m); case "$ARCH" in x86_64) WARCH=amd64;; aarch64|arm64) WARCH=arm64;; *) echo "Unsupported architecture: $ARCH"; exit 2;; esac
 mkdir -p /data/bin /data/supervisor /data/nginx /data/cron /data/hosts.d
 curl -fL "https://github.com/pterodactyl/wings/releases/download/v1.13.6/wings_linux_$WARCH" -o /data/bin/wings
@@ -775,7 +805,7 @@ install -m 755 /data/bin/wings /usr/local/bin/wings
 mkdir -p /data/pterodactyl
 printf %s ${q(configB64)} | base64 -d > /data/wings/config.yml
 chmod 600 /data/wings/config.yml
-ln -sfn /data/wings/config.yml /etc/pterodactyl/config.yml
+test -L /etc/pterodactyl && test "$(readlink -f /etc/pterodactyl)" = "/data/wings"
 python3 - <<'PYCFG'
 import yaml
 p='/etc/pterodactyl/config.yml'
@@ -798,6 +828,8 @@ PYCFG
   await exec(ssh,`bash -lc ${q(writeConfig)}`,log);
   log('Configuring the Wings HTTPS reverse proxy and supervised daemon…');
   const service=`set -Eeuo pipefail
+test -L /etc/pterodactyl && test "$(readlink -f /etc/pterodactyl)" = "/data/wings"
+test -f /etc/pterodactyl/config.yml
 mkdir -p /data/supervisor
 cat >/data/supervisor/wings.conf <<'SUP'
 [program:wings]
@@ -866,8 +898,8 @@ case "$WINGS_LOCAL" in 200|401|403|404) echo "WINGS_LOCAL_API=$WINGS_LOCAL";; *)
   const apiProbe=await exec(ssh,`curl -k -sS --connect-timeout 8 --max-time 15 -o /tmp/toyin-wings-final -w '%{http_code}' -H 'Host: ${c.nodeDomain}' https://127.0.0.1/api/system`,()=>{});
   if(!/^(200|401|403|404)$/.test(apiProbe.trim())) throw new Error(`Wings API did not answer through the node HTTPS proxy (HTTP ${apiProbe.trim()||'000'}). No Panel-to-Wings success is claimed.`);
   const keyIdentifier=apiToken.slice(0,16);
-  const deleteKeyPhp=`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); Pterodactyl\\Models\\ApiKey::where('identifier', ${JSON.stringify(keyIdentifier)})->delete();`;
-  await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${Buffer.from(deleteKeyPhp).toString('base64')}'));`)}`,()=>{});
+  const deleteKeyPhp = String.raw`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(\Illuminate\Contracts\Console\Kernel::class); $kernel->bootstrap(); \Pterodactyl\Models\ApiKey::where('identifier', ${JSON.stringify(keyIdentifier)})->delete();`;
+  await runPanelPhp(ssh, deleteKeyPhp);
   log(`Verified Panel location ID 1, Node-1 (ID ${nodeId}), ${usableAllocations.length} unassigned allocations, Wings Supervisor service, Docker daemon and ${imported} imported catalog eggs. The node is configured for server creation; external SFTP/game-port reachability still requires live Fly ingress testing.`);
   return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,locationId:1,nodeId,nodeName,wingsServiceManager:'Supervisor',ssh,panelOnly:false,dockerAvailable,dockerRun,dockerNetwork,dockerBridge,dockerPrivileged,cgroupAvailable,cgroupCpu,cgroupMemory,cgroupPids,wingsCandidate:true,eggsImported:imported,allocationCount:usableAllocations.length,allocationRanges:allocationRanges.map(r=>r.text),capability};
 }
@@ -1125,9 +1157,8 @@ systemctl daemon-reload
 `;
     await exec(ssh,`bash -lc ${q(wings)}`,log);
     log('Generating an internal administrator API credential on this newly installed Panel…');
-    const tokenPhp = `require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); $user=Pterodactyl\\Models\\User::where('email', ${JSON.stringify(c.adminEmail)})->firstOrFail(); $identifier=Pterodactyl\\Models\\ApiKey::generateTokenIdentifier(Pterodactyl\\Models\\ApiKey::TYPE_APPLICATION); $secret=Illuminate\\Support\\Str::random(32); Pterodactyl\\Models\\ApiKey::forceCreate(['user_id'=>$user->id,'key_type'=>Pterodactyl\\Models\\ApiKey::TYPE_APPLICATION,'identifier'=>$identifier,'token'=>Illuminate\\Support\\Facades\\Crypt::encryptString($secret),'memo'=>'Toyin installer automation','r_servers'=>0,'r_nodes'=>3,'r_allocations'=>3,'r_users'=>0,'r_locations'=>3,'r_nests'=>0,'r_eggs'=>0,'r_database_hosts'=>0,'r_server_databases'=>0]); echo $identifier.$secret;`;
-    const tokenB64 = Buffer.from(tokenPhp).toString('base64');
-    const apiToken = (await exec(ssh, `cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${tokenB64}'));`)}`, ()=>{})).trim();
+    const tokenPhp = String.raw`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(\Illuminate\Contracts\Console\Kernel::class); $kernel->bootstrap(); $user=\Pterodactyl\Models\User::where('email', ${JSON.stringify(c.adminEmail)})->firstOrFail(); $identifier=\Pterodactyl\Models\ApiKey::generateTokenIdentifier(\Pterodactyl\Models\ApiKey::TYPE_APPLICATION); $secret=\Illuminate\Support\Str::random(32); \Pterodactyl\Models\ApiKey::forceCreate(['user_id'=>$user->id,'key_type'=>\Pterodactyl\Models\ApiKey::TYPE_APPLICATION,'identifier'=>$identifier,'token'=>\Illuminate\Support\Facades\Crypt::encryptString($secret),'memo'=>'Toyin installer automation','r_servers'=>0,'r_nodes'=>3,'r_allocations'=>3,'r_users'=>0,'r_locations'=>3,'r_nests'=>0,'r_eggs'=>0,'r_database_hosts'=>0,'r_server_databases'=>0]); echo $identifier.$secret;`;
+    const apiToken = await runPanelPhp(ssh, tokenPhp);
     if (!/^ptla_[A-Za-z0-9]+$/.test(apiToken)) throw new Error('Could not create a valid Pterodactyl Application API key.');
     const apiBase = {url:`${c.panelScheme}://127.0.0.1`,hostHeader:c.panelDomain,servername:c.panelScheme==='https'?c.panelDomain:undefined};
     let eggsImported=0;
@@ -1221,8 +1252,8 @@ case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_LOCAL_HTTP_API=$WINGS_HTTP";;
     const apiCheck = await panelRequest(apiBase, apiToken, 'GET', `/nodes/${nodeId}`, null);
     if (Number(apiCheck?.attributes?.id) !== Number(nodeId)) throw new Error('Node verification failed.');
     const keyIdentifier=apiToken.slice(0,16);
-    const deleteKeyPhp=`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); Pterodactyl\\Models\\ApiKey::where('identifier', ${JSON.stringify(keyIdentifier)})->delete();`;
-    await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${Buffer.from(deleteKeyPhp).toString('base64')}'));`)}`,()=>{});
+    const deleteKeyPhp = String.raw`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(\Illuminate\Contracts\Console\Kernel::class); $kernel->bootstrap(); \Pterodactyl\Models\ApiKey::where('identifier', ${JSON.stringify(keyIdentifier)})->delete();`;
+    await runPanelPhp(ssh, deleteKeyPhp);
     log('Panel API, location, node, allocations, generated Wings config and Wings service verified.');
     return {preflight:pre, panelUrl:c.panelUrl, nodeDomain:c.nodeDomain, nodeId, nodeName, wingsServiceManager:'systemd', ssh, eggsImported, allocationRanges:allocationRanges.map(r=>r.text)};
   } catch(e) { throw e; }
