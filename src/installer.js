@@ -17,8 +17,13 @@ async function connectSSH(c, log=()=>{}) {
 
   const deadline=Date.now()+60000;
   let attempt=0, lastError='No SSH attempt completed';
+  const emit=message=>{
+    const line=String(message);
+    console.log(`[SSH ${new Date().toISOString()}] ${line}`);
+    try { log(line); } catch {}
+  };
   const fingerprint=key=>'SHA256:'+crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/,'');
-  log(`Starting direct SSH connection to ${username}@${host}:${port} (60-second limit)…`);
+  emit(`Starting direct SSH connection to ${username}@${host}:${port} (60-second limit)…`);
 
   while(Date.now()<deadline) {
     attempt++;
@@ -44,7 +49,12 @@ async function connectSSH(c, log=()=>{}) {
           clearTimeout(timer);
           reject(err instanceof Error?err:new Error(String(err)));
         };
-        client.once('banner',()=>{sawBanner=true;});
+        client.once('banner',banner=>{sawBanner=true;emit(`Attempt ${attempt}: SSH server banner received: ${String(banner||'').trim().slice(0,180)}`);});
+        client.once('handshake',negotiated=>{
+          const safe={kex:negotiated?.kex,serverHostKey:negotiated?.serverHostKey,cs:negotiated?.cs, sc:negotiated?.sc};
+          emit(`Attempt ${attempt}: SSH key exchange completed (${JSON.stringify(safe)})`);
+        });
+        client.once('ready',()=>emit(`Attempt ${attempt}: SSH authentication completed; client is ready.`));
         client.on('keyboard-interactive',(name,instructions,instructionsLang,prompts,finish)=>{
           const answers=[];
           for(const prompt of prompts) {
@@ -63,10 +73,10 @@ async function connectSSH(c, log=()=>{}) {
           clearTimeout(timer);
           resolve(client);
         });
-        client.once('error',fail);
-        client.once('close',()=>fail(new Error(sawBanner
+        client.once('error',err=>{emit(`Attempt ${attempt}: SSH client error: ${String(err?.message||err)}`);fail(err);});
+        client.once('close',()=>{emit(`Attempt ${attempt}: SSH connection closed (server banner ${sawBanner?'received':'not received'}).`);fail(new Error(sawBanner
           ? 'SSH connection closed before authentication completed'
-          : 'SSH connection closed before the SSH banner was received')));
+          : 'SSH connection closed before the SSH banner was received'));});
 
         const options={
           host, port, username,
@@ -96,7 +106,7 @@ async function connectSSH(c, log=()=>{}) {
         // net.connect probe or second socket is used.
         client.connect(options);
       });
-      log('SSH authentication successful; authenticated SSH client is ready.');
+      emit('SSH authentication successful; authenticated SSH client is ready.');
       return conn;
     } catch(e) {
       if(client) { try { client.end(); } catch {} }
@@ -106,7 +116,7 @@ async function connectSSH(c, log=()=>{}) {
       }
       if(/host key changed/i.test(lastError)) throw new Error(lastError);
       if(Date.now()>=deadline) break;
-      log(`Direct SSH attempt ${attempt} failed: ${lastError}. Retrying…`);
+      emit(`Direct SSH attempt ${attempt} failed: ${lastError}. Retrying…`);
       await new Promise(r=>setTimeout(r,Math.min(1200,Math.max(0,deadline-Date.now()))));
     }
   }
