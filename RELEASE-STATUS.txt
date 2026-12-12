@@ -10,3 +10,5 @@ Live acceptance still required: publish the updated Fly image, create a fresh Fl
 
 
 SSH AUTHORIZATION PATCH (2026-12-12): Replaced the hand-built net.createConnection socket preflight with the reference repository's direct ssh2 Client.connect({host, port, username, password, readyTimeout, keepaliveInterval}) authorization pattern. Preserved first-use SHA-256 host-key pinning and changed-key rejection; retained a bounded 60-second retry window and password keyboard-interactive handling. The connection layer also accepts a privateKey/passphrase profile if supplied by a caller, although the current Telegram authorization prompts collect a password only. Static syntax validation only; no live SSH connection was performed.
+
+Railway SSH diagnostics update: SSH stage messages are now written to stdout with timestamps as well as the Telegram status message. Includes server banner, key-exchange completion, authentication-ready, SSH error, and close events. No live SSH test performed.
