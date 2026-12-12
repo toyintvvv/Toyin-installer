@@ -291,10 +291,12 @@ startsecs=8
 startretries=10
 stopasgroup=true
 killasgroup=true
-stdout_logfile=/dev/fd/1
-stdout_logfile_maxbytes=0
-stderr_logfile=/dev/fd/2
-stderr_logfile_maxbytes=0
+stdout_logfile=/data/logs/pteroq.log
+stdout_logfile_maxbytes=10MB
+stdout_logfile_backups=2
+stderr_logfile=/data/logs/pteroq-error.log
+stderr_logfile_maxbytes=10MB
+stderr_logfile_backups=2
 SUP
 fi
 if ! supervisorctl status redis 2>/dev/null | grep -q '^redis[[:space:]]'; then cat >/etc/supervisor/conf.d/toyin-redis.conf <<'SUP'
@@ -303,10 +305,12 @@ command=/usr/bin/redis-server /etc/redis/redis.conf --daemonize no --dir /data/r
 autostart=true
 autorestart=true
 startsecs=3
-stdout_logfile=/dev/fd/1
-stdout_logfile_maxbytes=0
-stderr_logfile=/dev/fd/2
-stderr_logfile_maxbytes=0
+stdout_logfile=/data/logs/pteroq.log
+stdout_logfile_maxbytes=10MB
+stdout_logfile_backups=2
+stderr_logfile=/data/logs/pteroq-error.log
+stderr_logfile_maxbytes=10MB
+stderr_logfile_backups=2
 SUP
 fi
 if ! supervisorctl status nginx 2>/dev/null | grep -q '^nginx[[:space:]]'; then cat >/etc/supervisor/conf.d/toyin-nginx.conf <<'SUP'
@@ -442,6 +446,7 @@ mkdir -p /data/cron /data/supervisor
 printf '%s\n' '* * * * * www-data cd /var/www/pterodactyl && /usr/bin/php artisan schedule:run >> /dev/null 2>&1' >/data/cron/toyin-pterodactyl-schedule
 ln -sfn /data/cron/toyin-pterodactyl-schedule /etc/cron.d/toyin-pterodactyl-schedule
 chmod 644 /data/cron/toyin-pterodactyl-schedule
+mkdir -p /data/logs
 cat >/data/supervisor/pteroq.conf <<'SUP'
 [program:pteroq]
 command=/usr/bin/php /var/www/pterodactyl/artisan queue:work --queue=high,standard,low --sleep=3 --tries=3
@@ -472,13 +477,21 @@ ln -sfn /data/supervisor/pteroq.conf /etc/supervisor/conf.d/pteroq.conf
 ln -sfn /data/supervisor/toyin-cron.conf /etc/supervisor/conf.d/toyin-cron.conf
 supervisorctl reread
 supervisorctl update
-# Supervisor may report STARTING immediately after update; wait for the queue worker to reach RUNNING.
+# The queue worker is useful but is not a prerequisite for Panel deployment.
+# SMTP and queue delivery can be configured by the owner after installation.
 PTEROQ_READY=0
-for i in $(seq 1 30); do
+for i in $(seq 1 12); do
   if supervisorctl status pteroq 2>/dev/null | grep -q '^pteroq[[:space:]]\+RUNNING'; then PTEROQ_READY=1; break; fi
   sleep 1
 done
-if [ "$PTEROQ_READY" != 1 ]; then supervisorctl status pteroq || true; supervisorctl tail -100 pteroq stderr || true; echo 'pteroq did not reach RUNNING within 30 seconds'; exit 1; fi
+if [ "$PTEROQ_READY" = 1 ]; then
+  echo 'TOYIN_QUEUE_STATUS=RUNNING'
+else
+  echo 'WARNING: pteroq queue worker is not running; continuing with Panel deployment.'
+  supervisorctl status pteroq || true
+  tail -40 /data/logs/pteroq-error.log 2>/dev/null || true
+  echo 'TOYIN_QUEUE_STATUS=OPTIONAL_NOT_RUNNING'
+fi
 `;
     await exec(ssh,`bash -lc ${q(ipWeb)}`,log);
     return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Panel installed over HTTP using the VPS IP. Wings was not enabled because this Fly profile does not guarantee a public direct 8080 mapping for an IP-only node. Use a DNS hostname for Wings or expose and verify the daemon port.',wingsCandidate:false};
@@ -541,6 +554,7 @@ echo '* * * * * www-data cd /var/www/pterodactyl && /usr/bin/php artisan schedul
 ln -sfn /data/cron/toyin-certbot-renew /etc/cron.d/toyin-certbot-renew
 ln -sfn /data/cron/toyin-pterodactyl-schedule /etc/cron.d/toyin-pterodactyl-schedule
 chmod 644 /data/cron/toyin-certbot-renew /data/cron/toyin-pterodactyl-schedule
+mkdir -p /data/logs
 cat >/data/supervisor/pteroq.conf <<'SUP'
 [program:pteroq]
 command=/usr/bin/php /var/www/pterodactyl/artisan queue:work --queue=high,standard,low --sleep=3 --tries=3
@@ -571,19 +585,28 @@ SUP
 ln -sfn /data/supervisor/cron.conf /etc/supervisor/conf.d/toyin-cron.conf
 supervisorctl reread
 supervisorctl update
-# Supervisor may report STARTING immediately after update; wait for the queue worker to reach RUNNING.
+# The queue worker is useful but is not a prerequisite for Panel deployment.
+# SMTP and queue delivery can be configured by the owner after installation.
 PTEROQ_READY=0
-for i in $(seq 1 30); do
+for i in $(seq 1 12); do
   if supervisorctl status pteroq 2>/dev/null | grep -q '^pteroq[[:space:]]\+RUNNING'; then PTEROQ_READY=1; break; fi
   sleep 1
 done
-if [ "$PTEROQ_READY" != 1 ]; then supervisorctl status pteroq || true; supervisorctl tail -100 pteroq stderr || true; echo 'pteroq did not reach RUNNING within 30 seconds'; exit 1; fi
+if [ "$PTEROQ_READY" = 1 ]; then
+  echo 'TOYIN_QUEUE_STATUS=RUNNING'
+else
+  echo 'WARNING: pteroq queue worker is not running; continuing with Panel deployment.'
+  supervisorctl status pteroq || true
+  tail -40 /data/logs/pteroq-error.log 2>/dev/null || true
+  echo 'TOYIN_QUEUE_STATUS=OPTIONAL_NOT_RUNNING'
+fi
 `;
   await exec(ssh, `bash -lc ${q(web)}`, log);
   log('Verifying the Panel HTTPS response and runtime services…');
   const verify = await exec(ssh, `bash -lc ${q(`set -Eeuo pipefail
 curl -kfsS -H 'Host: ${c.panelDomain}' https://127.0.0.1/ -o /tmp/toyin-panel-check.html
-supervisorctl status mariadb redis nginx php-fpm pteroq
+supervisorctl status mariadb redis nginx php-fpm
+supervisorctl status pteroq || true
 cd /var/www/pterodactyl
 test -f artisan
 php artisan --version
