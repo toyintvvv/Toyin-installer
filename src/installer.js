@@ -391,7 +391,7 @@ chown -R www-data:www-data /data/pterodactyl /data/pterodactyl-storage /var/lib/
   log('Downloading the official Pterodactyl Panel release…');
   const panel = `set -Eeuo pipefail
 cd /var/www/pterodactyl
-find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+# Preserve an existing Panel installation and its persistent files on installer retries.
 if [ ! -f artisan ]; then
   curl -fL https://github.com/pterodactyl/panel/releases/download/v1.15.3/panel.tar.gz -o /tmp/panel.tar.gz
   tar -xzf /tmp/panel.tar.gz
@@ -408,7 +408,7 @@ cd /var/www/pterodactyl
 DBPASS_FILE=/data/pterodactyl-db-password
 if [ ! -s "$DBPASS_FILE" ]; then openssl rand -hex 24 > "$DBPASS_FILE"; chmod 600 "$DBPASS_FILE"; fi
 DBPASS=$(cat "$DBPASS_FILE")
-mysql -e "DROP DATABASE IF EXISTS pterodactyl; CREATE DATABASE pterodactyl; CREATE USER IF NOT EXISTS 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; ALTER USER 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; GRANT ALL PRIVILEGES ON pterodactyl.* TO 'pterodactyl'@'127.0.0.1'; FLUSH PRIVILEGES;"
+mysql -e "CREATE DATABASE IF NOT EXISTS pterodactyl; CREATE USER IF NOT EXISTS 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; GRANT ALL PRIVILEGES ON pterodactyl.* TO 'pterodactyl'@'127.0.0.1'; FLUSH PRIVILEGES;"
 if grep -q '^APP_URL=' .env; then sed -i 's#^APP_URL=.*#APP_URL=${c.panelUrl}#' .env; else echo 'APP_URL=${c.panelUrl}' >> .env; fi
 if ! grep -q '^APP_ENVIRONMENT_ONLY=' .env; then echo 'APP_ENVIRONMENT_ONLY=false' >> .env; else sed -i 's/^APP_ENVIRONMENT_ONLY=.*/APP_ENVIRONMENT_ONLY=false/' .env; fi
 php artisan p:environment:setup --author=${q(c.adminEmail)} --url=${q(c.panelUrl)} --timezone=Africa/Lagos --cache=redis --session=redis --queue=redis --redis-host=127.0.0.1 --redis-pass= --redis-port=6379 --settings-ui=true --telemetry=false --no-interaction
@@ -472,7 +472,13 @@ ln -sfn /data/supervisor/pteroq.conf /etc/supervisor/conf.d/pteroq.conf
 ln -sfn /data/supervisor/toyin-cron.conf /etc/supervisor/conf.d/toyin-cron.conf
 supervisorctl reread
 supervisorctl update
-supervisorctl status pteroq | grep RUNNING
+# Supervisor may report STARTING immediately after update; wait for the queue worker to reach RUNNING.
+PTEROQ_READY=0
+for i in $(seq 1 30); do
+  if supervisorctl status pteroq 2>/dev/null | grep -q '^pteroq[[:space:]]\+RUNNING'; then PTEROQ_READY=1; break; fi
+  sleep 1
+done
+if [ "$PTEROQ_READY" != 1 ]; then supervisorctl status pteroq || true; supervisorctl tail -100 pteroq stderr || true; echo 'pteroq did not reach RUNNING within 30 seconds'; exit 1; fi
 `;
     await exec(ssh,`bash -lc ${q(ipWeb)}`,log);
     return {preflight:pre,panelUrl:c.panelUrl,nodeDomain:c.nodeDomain,nodeId:null,ssh,panelOnly:true,panelOnlyReason:'Panel installed over HTTP using the VPS IP. Wings was not enabled because this Fly profile does not guarantee a public direct 8080 mapping for an IP-only node. Use a DNS hostname for Wings or expose and verify the daemon port.',wingsCandidate:false};
@@ -565,7 +571,13 @@ SUP
 ln -sfn /data/supervisor/cron.conf /etc/supervisor/conf.d/toyin-cron.conf
 supervisorctl reread
 supervisorctl update
-supervisorctl status pteroq | grep RUNNING
+# Supervisor may report STARTING immediately after update; wait for the queue worker to reach RUNNING.
+PTEROQ_READY=0
+for i in $(seq 1 30); do
+  if supervisorctl status pteroq 2>/dev/null | grep -q '^pteroq[[:space:]]\+RUNNING'; then PTEROQ_READY=1; break; fi
+  sleep 1
+done
+if [ "$PTEROQ_READY" != 1 ]; then supervisorctl status pteroq || true; supervisorctl tail -100 pteroq stderr || true; echo 'pteroq did not reach RUNNING within 30 seconds'; exit 1; fi
 `;
   await exec(ssh, `bash -lc ${q(web)}`, log);
   log('Verifying the Panel HTTPS response and runtime services…');
@@ -753,9 +765,12 @@ ln -sfn /data/supervisor/wings.conf /etc/supervisor/conf.d/wings.conf
 supervisorctl reread
 supervisorctl update
 supervisorctl restart nginx
-sleep 15
-supervisorctl status wings | grep RUNNING
-ss -ltn | grep -q ':8080 '
+WINGS_READY=0
+for i in $(seq 1 45); do
+  if supervisorctl status wings 2>/dev/null | grep -q '^wings[[:space:]]\+RUNNING' && ss -ltn | grep -q ':8080 '; then WINGS_READY=1; break; fi
+  sleep 1
+done
+if [ "$WINGS_READY" != 1 ]; then supervisorctl status wings || true; supervisorctl tail -100 wings stderr || true; echo 'Wings did not become RUNNING and listen on 8080 within 45 seconds'; exit 1; fi
 echo '127.0.0.1 ${c.nodeDomain}' >/data/hosts.d/toyin-node
 awk -v h1='${c.nodeDomain}' -v h2='${c.panelDomain}' '{keep=1; for(i=2;i<=NF;i++) if($i==h1 || $i==h2) keep=0; if(keep) print}' /etc/hosts >/tmp/toyin-hosts && cat /tmp/toyin-hosts >/etc/hosts
 printf '127.0.0.1 ${c.nodeDomain} ${c.panelDomain}\n' >>/etc/hosts
@@ -890,7 +905,7 @@ install -d -o www-data -g www-data /var/www/pterodactyl /var/lib/pterodactyl/vol
     log('Downloading security-patched Pterodactyl Panel v1.15.3 (1.x API compatibility)…');
     const panel=`set -Eeuo pipefail
 cd /var/www/pterodactyl
-find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+# Preserve an existing Panel installation and its persistent files on installer retries.
 if [ ! -f artisan ]; then curl -fL https://github.com/pterodactyl/panel/releases/download/v1.15.3/panel.tar.gz -o /tmp/panel.tar.gz; tar -xzf /tmp/panel.tar.gz; fi
 chmod -R 755 storage bootstrap/cache
 cp -n .env.example .env
@@ -906,7 +921,7 @@ if [ ! -s "$DBPASS_FILE" ]; then openssl rand -hex 24 > "$DBPASS_FILE"; chmod 60
 DBPASS=$(cat "$DBPASS_FILE")
 ADMINPASS=${q(c.adminPassword)}
 DBNAME=pterodactyl
-mysql -e "DROP DATABASE IF EXISTS pterodactyl; CREATE DATABASE pterodactyl; CREATE USER IF NOT EXISTS 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; ALTER USER 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; GRANT ALL PRIVILEGES ON pterodactyl.* TO 'pterodactyl'@'127.0.0.1'; FLUSH PRIVILEGES;"
+mysql -e "CREATE DATABASE IF NOT EXISTS pterodactyl; CREATE USER IF NOT EXISTS 'pterodactyl'@'127.0.0.1' IDENTIFIED BY '$DBPASS'; GRANT ALL PRIVILEGES ON pterodactyl.* TO 'pterodactyl'@'127.0.0.1'; FLUSH PRIVILEGES;"
 if grep -q '^APP_URL=' .env; then sed -i 's#^APP_URL=.*#APP_URL=${c.panelUrl}#' .env; else echo 'APP_URL=${c.panelUrl}' >> .env; fi
 if ! grep -q '^APP_ENVIRONMENT_ONLY=' .env; then echo 'APP_ENVIRONMENT_ONLY=false' >> .env; else sed -i 's/^APP_ENVIRONMENT_ONLY=.*/APP_ENVIRONMENT_ONLY=false/' .env; fi
 php artisan p:environment:setup --author=${q(c.adminEmail)} --url=${q(c.panelUrl)} --timezone=UTC --cache=redis --session=redis --queue=redis --redis-host=127.0.0.1 --redis-pass= --redis-port=6379 --settings-ui=true --telemetry=false --no-interaction
