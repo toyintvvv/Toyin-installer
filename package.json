@@ -1,8 +1,8 @@
 {
   "name": "toyin-vps-ptero-install-bot",
-  "version": "2.2.6",
+  "version": "2.2.7",
   "private": true,
-  "description": "Toyin Pterodactyl installer - TOYIN Cloud SSH resource detection and total disk capacity allocation",
+  "description": "Toyin Pterodactyl installer - node config persistence recovery, API update handling and required Bot eggs",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",

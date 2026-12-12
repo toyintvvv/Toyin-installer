@@ -1,0 +1,15 @@
+TOYIN PTERODACTYL INSTALLER BOT 2.2.7
+
+Cumulative installer-only reliability release based on 2.2.6.
+
+- Preserves 2.2.6 TOYIN Cloud CPU/RAM/persistent disk detection and free-vs-total disk distinction.
+- Preserves direct single-session SSH authorization and the 60-second connection retry lifecycle.
+- Preserves automatic restricted Pterodactyl Application API credential creation; no manually created API key is required.
+- Preserves API pagination, fresh location ID 1 validation, Node-1 creation/reuse and mapped Fly allocation validation.
+- NEW: Handles Pterodactyl ConfigurationNotPersistedException on PATCH /nodes/{id}. It verifies the node DB update via GET and continues to generate and persist the exact Wings config over the already-authorized SSH session. Other API errors still fail normally.
+- NEW: Both Fly and conventional VPS flows now require the Bots nest to contain Python Engine and NODE JS. Egg import errors are fatal instead of being silently downgraded to a warning.
+- NEW: Pre-pulls Python 3.13 and Node.js 24 yolks images after verifying the two required Bot eggs.
+- Preserves SMTP/mail as optional and queue worker non-blocking behaviour from 2.2.5.
+- Does not alter any M•TOYIN CLOUD workflow or Cloud repository workflow file.
+
+Validation: Node syntax checks, PHP syntax check, Python compilation and ZIP integrity. No live machine installation is claimed by static validation.
