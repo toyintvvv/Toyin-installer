@@ -10,14 +10,14 @@ Changes in this build:
 - Creates a restricted temporary Panel Application API key with only location, node and allocation permissions; deletes it after provisioning.
 - Creates/reuses a Panel location and node, adds allocations, generates the Panel's node configuration, configures Wings under systemd (conventional VPS) or Supervisor (Fly), and checks the Wings API endpoint locally.
 - Imports PTDL_v1/PTDL_v2 eggs from the official pterodactyl/game-eggs, pterodactyl/generic-eggs and pterodactyl/application-eggs repositories (including Node.js, Python, other language runtimes, bot/application and database egg families, with their Docker image mappings and a smoke pull of the official Pterodactyl Yolks base image). Git remote origins are checked. Import stores scripts; it does not execute them.
-- Uses broad configurable allocation ranges on conventional VPSs. On Fly it reads the exact explicit game ports passed by Cloud.
+- Uses broad configurable allocation ranges on conventional VPSs. On Fly it uses exact explicit game ports entered during the Telegram setup flow, or passed by Cloud through TOYIN_VPS_GAME_PORTS / the FLY_ALLOCATION_PORTS bot environment variable. It refuses to invent allocations for unexposed ports.
 - Requires real cgroup CPU, memory and pids controllers; checks Docker daemon, container run, bridge/default route, privileged-container support and access to the official Pterodactyl Yolks registry. KVM is reported but is not required by this Wings profile.
 - Uses the actual SSH host IPv4 for node allocations; it does not substitute an outbound ipify address.
 - Preserves the single-message, three-line live progress display.
 
 Important limitations:
 - Fly Docker/Wings is an attempt gated by live tests, not a guarantee: Fly machine configuration, cgroup controllers, storage driver, network bridge/NAT and privileged-container behavior can still prevent Docker from starting or launching a Pterodactyl workload. If that happens the bot reports Panel-only and does not create a false-ready node.
-- Fly profile exposes only three game-port numbers (default 19132, 25565, 27015). The official game, generic and application egg repositories can be imported, but eggs requiring other or multiple ports may not be reachable on Fly. Use a conventional VPS with direct public port access for broad game hosting.
+- Fly profile creates allocations only for explicitly mapped ports entered in the Telegram setup flow or supplied through FLY_ALLOCATION_PORTS / TOYIN_VPS_GAME_PORTS; it does not invent default ports. The official game, generic and application egg repositories can be imported, but eggs requiring other or multiple ports may not be reachable on Fly. Use a conventional VPS with direct public port access for broad game hosting.
 - A successful install still needs a real game-server create/start/join test and external Panel-to-Wings heartbeat/control verification before production use.
 - Pelican remains on its existing official installer path; automatic Pelican Wings/node provisioning is not claimed by this update.
 
@@ -42,3 +42,6 @@ FOLLOW-UP UPDATE (2026-12-12 — six-stage Fly reference alignment)
 - Adds a Wings API probe through the node HTTPS reverse proxy and refuses final node success if the API returns no valid HTTP response. A running process or open socket alone is not accepted as readiness.
 - Corrects the Telegram prompt: SSH password is used for the live connection and is not saved.
 - Static validation only. No new live VPS installation, external node heartbeat, game-server workload, or reboot test was performed.
+
+
+2.2.2 UPDATE: Panel provisioning now verifies location ID 1, upserts the node as Node-1, and validates at least one unassigned node allocation before the install can be marked ready for server creation. External Fly ingress for SFTP and game ports remains an acceptance test.

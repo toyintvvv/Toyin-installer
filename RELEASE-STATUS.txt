@@ -21,3 +21,21 @@ This update aligns the Fly path with the reported Ubuntu 22.04.5 six-stage insta
 
 
 UPDATE 2.1.0 (2026-12-12): Fresh Pterodactyl rebuild path; independent Panel/Wings domain prompts; public IPv4 fallback with HTTP for both; non-blocking DNS checks; local API Host/SNI routing so DNS propagation is not needed for internal provisioning; APP_URL and APP_ENVIRONMENT_ONLY automation; verified Laravel storage symlink; location reuse and node reuse by FQDN/name; Railway Docker worker guidance and persistent-volume database path. IP-only Fly profile intentionally completes Panel-only unless a direct Wings daemon port is published and verified. Static checks only; no live VPS or Railway deployment test has been performed.
+
+
+VERSION 2.2.0 — FLY WINGS + BOTS RUNTIME EGGS
+- Separate Panel and Wings DNS names and independent ACME certificates.
+- Nginx public HTTPS 443 reverse-proxies Wings to local HTTP 8080.
+- Wings is managed by Supervisor for Fly Machines, not systemd.
+- Persistent Wings data/configuration is stored under /data/wings.
+- Imports and verifies Bots nest with Python Engine and NODE JS; default images Python 3.13 and Node.js 24 are pre-pulled.
+- Fly game/SFTP external port availability remains dependent on the deployed Fly service mappings.
+
+
+VERSION 2.2.2 — LOCATION ID 1 + NODE-1 SERVER READINESS
+- Uses Panel location ID 1 (creates the first location on a fresh database, then verifies its ID).
+- Creates or updates the Wings node with the exact name Node-1 and the requested Wings FQDN.
+- Configures HTTPS reverse-proxy daemon endpoint on 443, internal Wings API on 8080, SFTP on 2022, and persistent volume path.
+- Creates the explicitly mapped Fly TCP/UDP allocations and verifies at least one unassigned allocation before declaring server creation ready.
+- Imports/verifies Bots nest, Python Engine and NODE JS, and pulls their default runtime images.
+- Static syntax checks passed. A fresh-machine deployment and external game/SFTP test are still required; this is not a claim of live production certification.

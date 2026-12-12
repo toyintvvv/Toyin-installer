@@ -68,3 +68,23 @@ DNS lookup failure is now a warning, not an early validation failure. For domain
 The fresh Pterodactyl path clears the Panel application directory and drops only the `pterodactyl` database, then recreates the Panel, database schema, administrator, location, node, allocations, temporary API key and Wings configuration. It sets `APP_ENVIRONMENT_ONLY=false`, enforces the user-entered `APP_URL`, creates/verifies `public/storage`, and keeps the single authenticated SSH connection for the complete run. It does not erase the entire `/data` volume or unrelated MariaDB databases.
 
 On a conventional VPS, IP-only mode configures the Panel at `http://PUBLIC_IP` and Wings at `http://PUBLIC_IP:8080`; TCP 8080 must be reachable. On the current Fly profile, IP-only mode installs the Panel over HTTP but reports Wings as not enabled because the published port map does not guarantee direct public access to Wings on 8080. Use DNS hostnames for both addresses on Fly to use its HTTPS reverse-proxy route.
+
+
+## 2.2.2 — Automatic location, Node-1 and server-ready allocations
+
+- Creates or verifies Panel location ID 1 before node provisioning.
+- Creates or updates the node as `Node-1`, using the requested Wings hostname, HTTPS on public port 443, SFTP port 2022, and persistent `/data/wings/volumes`.
+- Creates Fly-mapped TCP/UDP allocations and verifies that at least one unassigned allocation exists before reporting the node ready.
+- Imports and verifies the `Bots` nest with `Python Engine` and `NODE JS`; pulls Python 3.13 and Node.js 24 images.
+- Does not claim external game-port/SFTP readiness until the Fly service mappings are tested from outside the machine.
+
+## 2.2.0 — Fly Wings reverse-proxy and Bots eggs
+
+- Fly Machines require a separate Wings DNS hostname from the Panel hostname.
+- Obtains independent Let's Encrypt certificates for the Panel and Wings hostnames.
+- Configures the Panel node as HTTPS on public port 443 behind the Nginx reverse proxy.
+- Runs Wings under Supervisor, with its internal API on 0.0.0.0:8080 and API TLS disabled behind Nginx.
+- Persists Wings configuration, logs, volumes, archives, backups and temporary files under `/data/wings`.
+- Automatically imports the official generic Python and Node.js eggs into a `Bots` nest as `Python Engine` and `NODE JS`, with Python 3.13 and Node.js 24 selected as the default images.
+- Verifies both Bots eggs and pre-pulls their runtime images before reporting successful provisioning.
+- Keeps the Fly profile's explicitly mapped game-port limitations visible; successful API startup is not a claim that every game port or SFTP route is externally reachable.

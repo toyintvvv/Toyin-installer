@@ -1,0 +1,14 @@
+M•TOYIN PTERODACTYL INSTALLER BOT 2.2.2 — ALLOCATION UPDATE
+
+Automatic Panel objects (Fly profile):
+- Location ID 1: reuse ID 1 or create the first location on an empty Panel. If the Panel already has locations but none is ID 1, stop instead of silently attaching the node to a different location.
+- Node name: Node-1 (database ID is assigned by Pterodactyl; it is not hard-coded to -1).
+- FQDN: user-entered Wings domain; HTTPS reverse proxy on public 443 to Wings guest 8080.
+- SFTP: guest port 2022, but Fly must separately expose/map TCP 2022.
+- Allocations: user enters the exact comma-separated ports already mapped in M•TOYIN CLOUD, or the Cloud injects TOYIN_VPS_GAME_PORTS, or operator sets FLY_ALLOCATION_PORTS on the bot.
+- Ports must be 1025–65535, unique, maximum 100. No fake/default Fly allocations are created.
+- Existing allocations are reused; missing allocations are created; each requested port must be verified free before the install reports ready.
+- Allocation IP is resolved from the supplied Wings hostname (or uses the SSH host when it is an IPv4 address).
+- Bots nest is verified with Python Engine and NODE JS eggs.
+
+Important: Pterodactyl allocations are database records; they do not create Fly Proxy services. Every allocation port must already be mapped in the Fly machine's service/port configuration with the needed protocol (TCP and/or UDP). SFTP TCP 2022 also needs an external Fly mapping. A successful API/Wings check is not a real game server or external ingress acceptance test.
