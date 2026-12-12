@@ -237,19 +237,115 @@ function missingAllocationSpecs(ranges, existingPorts) {
   return missing;
 }
 async function provisionFlyPanel(c, ssh, pre, log) {
-  if(!pre.includes('DATA_MOUNT=yes')) throw new Error('Persistent /data volume is not mounted. Refusing to install the Panel on ephemeral storage. Recreate the machine from M•Toyin Cloud with its attached volume.');
+  if(!pre.includes('DATA_MOUNT=yes')) throw new Error('Persistent /data volume is not mounted. Refusing to install the Panel or Docker data on ephemeral storage. Attach a persistent Fly volume at /data and retry.');
   await checkDns(c.nodeDomain,c.host);
-  log('Detected the Toyin Cloud prebuilt Ubuntu 24.04 image.');
-  const check = await exec(ssh, "set -e; command -v supervisorctl; command -v composer; php -v | head -n1; php -m | grep -E '^(bcmath|curl|gd|intl|mbstring|mysqli|pdo_mysql|xml|zip)$' | sort; supervisorctl status", log);
-  if (!check.includes('supervisorctl') || !check.includes('Composer') && !check.includes('composer')) {
-    throw new Error('This Fly Machine does not appear to use the current Toyin Cloud VPS image. Rebuild the Machine with the published VPS_IMAGE and try again.');
-  }
-  log('Checking preinstalled PHP, Composer, MariaDB, Redis, Nginx and PHP-FPM…');
-  await exec(ssh, `bash -lc ${q(`set -Eeuo pipefail
-php -r 'exit(version_compare(PHP_VERSION,"8.3.36",">=")?0:1);'
+  log('Detected a Fly Machine. Preparing the Ubuntu 24.04 runtime without relying on systemd…');
+  const bootstrap = `set -Eeuo pipefail
+export DEBIAN_FRONTEND=noninteractive
+mkdir -p /data/mysql /data/redis /data/docker /data/wings/volumes /data/wings/logs /data/wings/archives /data/wings/backups /data/wings/tmp /run/mysqld
+# Prevent package post-install scripts from trying to start systemd services in this non-systemd image.
+POLICY_CREATED=0
+if [ ! -e /usr/sbin/policy-rc.d ]; then printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d; POLICY_CREATED=1; fi
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release software-properties-common supervisor nginx mariadb-server redis-server cron docker.io containerd runc php8.3-fpm php8.3-cli php8.3-common php8.3-mysql php8.3-gd php8.3-mbstring php8.3-bcmath php8.3-xml php8.3-curl php8.3-zip php8.3-intl php8.3-sqlite3 composer certbot python3-certbot-nginx python3-yaml
+if [ "$POLICY_CREATED" = 1 ]; then rm -f /usr/sbin/policy-rc.d; fi
+# Keep MariaDB data on the attached persistent volume.
+if [ -d /var/lib/mysql ] && [ ! -L /var/lib/mysql ] && [ -n "$(ls -A /var/lib/mysql 2>/dev/null || true)" ] && [ ! -d /data/mysql/mysql ]; then cp -a /var/lib/mysql/. /data/mysql/; fi
+if [ -e /var/lib/mysql ] && [ ! -L /var/lib/mysql ]; then rm -rf /var/lib/mysql; fi
+ln -sfn /data/mysql /var/lib/mysql
+chown -R mysql:mysql /data/mysql
+if [ ! -d /data/mysql/mysql ]; then mariadb-install-db --user=mysql --datadir=/data/mysql --skip-test-db >/tmp/toyin-mariadb-init.log 2>&1; fi
+# Redis persistence is also placed on /data.
+mkdir -p /data/redis; chown -R redis:redis /data/redis
+# Configure Supervisor-managed daemons; systemd is deliberately not used inside Fly Machines.
+mkdir -p /etc/supervisor/conf.d
+# Add only missing Supervisor programs; preserve existing image-managed processes such as redis and sshd.
+if ! supervisorctl status mariadb 2>/dev/null | grep -q '^mariadb[[:space:]]'; then cat >/etc/supervisor/conf.d/toyin-mariadb.conf <<'SUP'
+[program:mariadb]
+command=/usr/sbin/mariadbd --user=mysql --datadir=/data/mysql --console
+autostart=true
+autorestart=true
+startsecs=8
+startretries=10
+stopasgroup=true
+killasgroup=true
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/fd/2
+stderr_logfile_maxbytes=0
+SUP
+fi
+if ! supervisorctl status redis 2>/dev/null | grep -q '^redis[[:space:]]'; then cat >/etc/supervisor/conf.d/toyin-redis.conf <<'SUP'
+[program:redis]
+command=/usr/bin/redis-server /etc/redis/redis.conf --daemonize no --dir /data/redis --appendonly yes
+autostart=true
+autorestart=true
+startsecs=3
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/fd/2
+stderr_logfile_maxbytes=0
+SUP
+fi
+if ! supervisorctl status nginx 2>/dev/null | grep -q '^nginx[[:space:]]'; then cat >/etc/supervisor/conf.d/toyin-nginx.conf <<'SUP'
+[program:nginx]
+command=/usr/sbin/nginx -g 'daemon off;'
+autostart=true
+autorestart=true
+startsecs=2
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/fd/2
+stderr_logfile_maxbytes=0
+SUP
+fi
+if ! supervisorctl status php-fpm 2>/dev/null | grep -q '^php-fpm[[:space:]]'; then cat >/etc/supervisor/conf.d/toyin-php-fpm.conf <<'SUP'
+[program:php-fpm]
+command=/usr/sbin/php-fpm8.3 --nodaemonize
+autostart=true
+autorestart=true
+startsecs=2
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/fd/2
+stderr_logfile_maxbytes=0
+SUP
+fi
+if ! supervisorctl status dockerd 2>/dev/null | grep -q '^dockerd[[:space:]]'; then cat >/etc/supervisor/conf.d/toyin-dockerd.conf <<'SUP'
+[program:dockerd]
+command=/usr/bin/dockerd --host=unix:///var/run/docker.sock --data-root=/data/docker --exec-root=/run/docker --pidfile=/run/docker.pid
+autostart=true
+autorestart=true
+startsecs=10
+startretries=3
+stopasgroup=true
+killasgroup=true
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/fd/2
+stderr_logfile_maxbytes=0
+SUP
+fi
+mkdir -p /run/mysqld /run/redis /run/docker
+chown mysql:mysql /run/mysqld
+supervisorctl reread
+supervisorctl update
+# A failed Docker daemon must not prevent the Panel from being installed; Wings is gated by live tests later.
+supervisorctl status mariadb redis nginx php-fpm || true
+supervisorctl status dockerd || true
+`;
+  await exec(ssh, `bash -lc ${q(bootstrap)}`, log);
+  log('Checking the newly prepared PHP, Composer, MariaDB, Redis, Nginx and PHP-FPM runtime…');
+  const check = await exec(ssh, `bash -lc ${q(`set -Eeuo pipefail
+php -r 'exit(version_compare(PHP_VERSION,"8.3.0",">=")?0:1);'
 composer --version
-supervisorctl status mariadb redis nginx php-fpm | grep -E 'RUNNING'
-` )}`, log);
+supervisorctl status mariadb redis nginx php-fpm
+mysqladmin ping --silent
+php -m | grep -E '^(bcmath|curl|gd|intl|mbstring|mysqli|pdo_mysql|xml|zip)$' | sort
+`)}`, log);
+  if (!/mariadb.*RUNNING/.test(check) || !/redis.*RUNNING/.test(check) || !/nginx.*RUNNING/.test(check) || !/php-fpm.*RUNNING/.test(check)) {
+    throw new Error('Fly runtime bootstrap completed, but one or more Panel services are not RUNNING. Review the preceding Supervisor output; no Panel/Wings success is claimed.');
+  }
   log('Preparing persistent Panel files under /data…');
   const prep = `set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -367,9 +463,10 @@ supervisorctl status mariadb redis nginx php-fpm pteroq
 php artisan --version
 `)}`, log);
   if (!verify.includes('Pterodactyl')) log('Panel artisan command completed; HTTP response was received.');
-  log('Panel runtime is installed. Running live Docker/Wings capability checks…');
+  log('Panel runtime is installed. Testing the Supervisor-managed Docker Engine and Wings prerequisites…');
   const capability = await exec(ssh, `bash -lc ${q(`set +e
 echo DOCKER_SOCKET=$([ -S /var/run/docker.sock ] && echo yes || echo no)
+supervisorctl status dockerd 2>/dev/null || true
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   echo DOCKER_DAEMON=yes
   docker info --format 'DOCKER_CGROUP_DRIVER={{.CgroupDriver}} DOCKER_CGROUP_VERSION={{.CgroupVersion}} DOCKER_SECURITY={{json .SecurityOptions}}' 2>/dev/null
@@ -387,6 +484,9 @@ else
   echo DOCKER_NETWORK=no
   echo DOCKER_BRIDGE=no
   echo DOCKER_PRIVILEGED=no
+  echo DOCKER_DAEMON_TAIL_BEGIN
+  supervisorctl tail -100 dockerd stderr 2>/dev/null || true
+  echo DOCKER_DAEMON_TAIL_END
 fi
 echo TOYIN_VPS_MEMORY_MB=\${TOYIN_VPS_MEMORY_MB:-0}
 echo TOYIN_VPS_DISK_GB=\${TOYIN_VPS_DISK_GB:-0}
@@ -411,8 +511,8 @@ for controller in cpu memory pids; do if printf '%s\n' "$CGROUP_CONTROLLERS" | g
   const cgroupAvailable=cgroupCpu&&cgroupMemory&&cgroupPids;
   const wingsCandidate=dockerAvailable && dockerRun && pteroYolks && dockerNetwork && dockerBridge && dockerPrivileged && cgroupAvailable;
   if(!wingsCandidate) {
-    log('Docker capability checks did not all pass. Panel is installed; Wings and game allocations remain disabled on this machine.');
-    return { preflight:pre, panelUrl:`https://${c.panelDomain}`, nodeDomain:c.nodeDomain, nodeId:null, ssh, panelOnly:true, panelOnlyReason:'Docker, Pterodactyl image-registry, privileged-container, bridge-network or cgroup checks failed.', dockerAvailable, dockerRun, pteroYolks, dockerNetwork, dockerBridge, dockerPrivileged, cgroupAvailable, cgroupCpu, cgroupMemory, cgroupPids, wingsCandidate:false, capability };
+    log('Docker/Wings capability checks did not all pass. The Panel is installed, but no node or game allocations will be created.');
+    return { preflight:pre, panelUrl:`https://${c.panelDomain}`, nodeDomain:c.nodeDomain, nodeId:null, ssh, panelOnly:true, panelOnlyReason:'Fly Docker Engine did not pass one or more live tests: daemon startup, test container, Pterodactyl image pull, bridge networking, privileged container or CPU/memory/pids cgroups. Check dockerd Supervisor logs and Fly machine capabilities.', dockerAvailable, dockerRun, pteroYolks, dockerNetwork, dockerBridge, dockerPrivileged, cgroupAvailable, cgroupCpu, cgroupMemory, cgroupPids, wingsCandidate:false, capability };
   }
   const flyDiskFree=Number((await exec(ssh,"df -Pm /data | awk 'NR==2{print $4}'",()=>{})).trim()||0);
   const configuredRamMb=Number((pre.match(/TOYIN_VPS_MEMORY_MB=(\d+)/)||[])[1]||0);
