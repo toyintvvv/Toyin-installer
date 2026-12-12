@@ -239,7 +239,7 @@ function missingAllocationSpecs(ranges, existingPorts) {
 async function provisionFlyPanel(c, ssh, pre, log) {
   if(!pre.includes('DATA_MOUNT=yes')) throw new Error('Persistent /data volume is not mounted. Refusing to install the Panel or Docker data on ephemeral storage. Attach a persistent Fly volume at /data and retry.');
   await checkDns(c.nodeDomain,c.host);
-  log('Detected a Fly Machine. Preparing the Ubuntu 24.04 runtime without relying on systemd…');
+  log('Detected a Fly Machine. Preparing the Ubuntu 22.04/24.04 runtime without relying on systemd…');
   const bootstrap = `set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 mkdir -p /data/mysql /data/redis /data/docker /data/wings/volumes /data/wings/logs /data/wings/archives /data/wings/backups /data/wings/tmp /run/mysqld
@@ -247,6 +247,8 @@ mkdir -p /data/mysql /data/redis /data/docker /data/wings/volumes /data/wings/lo
 POLICY_CREATED=0
 if [ ! -e /usr/sbin/policy-rc.d ]; then printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d; POLICY_CREATED=1; fi
 apt-get update
+# Ubuntu 22.04 does not provide PHP 8.3 in its default archive; add Ondrej PHP only when needed.
+if ! apt-cache policy php8.3-fpm 2>/dev/null | grep -Eq 'Candidate: [^ (]'; then add-apt-repository -y ppa:ondrej/php; apt-get update; fi
 apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release software-properties-common supervisor nginx mariadb-server redis-server cron docker.io containerd runc php8.3-fpm php8.3-cli php8.3-common php8.3-mysql php8.3-gd php8.3-mbstring php8.3-bcmath php8.3-xml php8.3-curl php8.3-zip php8.3-intl php8.3-sqlite3 composer certbot python3-certbot-nginx python3-yaml
 if [ "$POLICY_CREATED" = 1 ]; then rm -f /usr/sbin/policy-rc.d; fi
 # Keep MariaDB data on the attached persistent volume.
@@ -328,6 +330,12 @@ SUP
 fi
 mkdir -p /run/mysqld /run/redis /run/docker
 chown mysql:mysql /run/mysqld
+# A Fly image may not start supervisord as PID 1. Start it explicitly and wait for its control socket.
+if ! supervisorctl pid >/dev/null 2>&1; then
+  nohup /usr/bin/supervisord -c /etc/supervisor/supervisord.conf >/var/log/supervisord.log 2>&1 &
+  for i in $(seq 1 30); do supervisorctl pid >/dev/null 2>&1 && break; sleep 1; done
+fi
+supervisorctl pid >/dev/null
 supervisorctl reread
 supervisorctl update
 # A failed Docker daemon must not prevent the Panel from being installed; Wings is gated by live tests later.
@@ -403,9 +411,19 @@ ln -sfn /data/nginx/pterodactyl-acme.conf /etc/nginx/sites-enabled/pterodactyl.c
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
 supervisorctl restart nginx php-fpm
-certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.panelDomain)} ${certArgs}
+if certbot certonly --webroot -w /var/www/pterodactyl/public --non-interactive --agree-tos --email ${q(c.adminEmail)} --cert-name ${q(c.panelDomain)} ${certArgs}; then
+  echo TOYIN_TLS_STATUS=LETSENCRYPT
+else
+  echo '⚠️ Let’s Encrypt failed (DNS/port 80/rate limit). Creating a self-signed fallback; browsers will show a certificate warning until public ACME succeeds.'
+  mkdir -p /etc/letsencrypt/live/${c.panelDomain}
+  openssl req -x509 -nodes -newkey rsa:2048 -days 30 -keyout /etc/letsencrypt/live/${c.panelDomain}/privkey.pem -out /etc/letsencrypt/live/${c.panelDomain}/fullchain.pem -subj '/CN=${c.panelDomain}' -addext 'subjectAltName=DNS:${c.panelDomain},DNS:${c.nodeDomain}'
+  chmod 600 /etc/letsencrypt/live/${c.panelDomain}/privkey.pem
+  echo TOYIN_TLS_STATUS=SELF_SIGNED
+fi
 `;
-  await exec(ssh,`bash -lc ${q(certBootstrap)}`,log);
+  const tlsResult=await exec(ssh,`bash -lc ${q(certBootstrap)}`,log);
+  if(tlsResult.includes('TOYIN_TLS_STATUS=SELF_SIGNED')) log('TLS status: SELF-SIGNED fallback only; HTTPS is encrypted but not publicly trusted. Fix DNS and inbound port 80, then rerun certbot.');
+  else log('TLS status: Let’s Encrypt certificate issued.');
   log('Configuring guest Nginx TLS and the Wings reverse proxy…');
   const web = `set -Eeuo pipefail
 cat >/data/nginx/pterodactyl.conf <<'NGINX'
@@ -453,6 +471,18 @@ stderr_logfile=/dev/fd/2
 stderr_logfile_maxbytes=0
 SUP
 ln -sfn /data/supervisor/pteroq.conf /etc/supervisor/conf.d/pteroq.conf
+cat >/data/supervisor/cron.conf <<'SUP'
+[program:cron]
+command=/usr/sbin/cron -f
+autostart=true
+autorestart=true
+startsecs=2
+stdout_logfile=/dev/fd/1
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/fd/2
+stderr_logfile_maxbytes=0
+SUP
+ln -sfn /data/supervisor/cron.conf /etc/supervisor/conf.d/toyin-cron.conf
 supervisorctl reread
 supervisorctl update
 supervisorctl status pteroq | grep RUNNING
@@ -630,6 +660,9 @@ awk -v h='${c.nodeDomain}' '{keep=1; for(i=2;i<=NF;i++) if($i==h) keep=0; if(kee
 printf '127.0.0.1 ${c.nodeDomain}\n' >>/etc/hosts
 WINGS_HTTP=$(curl -k -sS -o /tmp/toyin-wings-probe -w '%{http_code}' -H 'Host: ${c.nodeDomain}' https://${c.nodeDomain}/api/system || true)
 case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_PROXY=$WINGS_HTTP";; *) echo "Wings HTTPS reverse proxy failed: HTTP $WINGS_HTTP"; exit 1;; esac
+# Confirm the public node hostname resolves and the local proxy answers through the same TLS vhost.
+WINGS_LOCAL=$(curl -k -sS --connect-timeout 8 --max-time 15 -o /tmp/toyin-wings-local -w '%{http_code}' https://127.0.0.1/api/system -H 'Host: ${c.nodeDomain}' || true)
+case "$WINGS_LOCAL" in 200|401|403|404) echo "WINGS_LOCAL_API=$WINGS_LOCAL";; *) echo "Wings local API probe failed: HTTP $WINGS_LOCAL"; exit 1;; esac
 `;
   await exec(ssh,`bash -lc ${q(service)}`,log);
 
@@ -655,6 +688,8 @@ case "$WINGS_HTTP" in 200|401|403|404) echo "WINGS_HTTPS_PROXY=$WINGS_HTTP";; *)
   if(Number(apiCheck?.attributes?.id)!==Number(nodeId)) throw new Error('Panel API could not verify the created Wings node.');
   const wingsCheck=await exec(ssh,"supervisorctl status wings && ss -ltn | grep ':8080 ' && docker info --format 'Docker={{.ServerVersion}} Cgroup={{.CgroupVersion}}'",()=>{});
   if(!wingsCheck.includes('RUNNING')||!wingsCheck.includes('Docker=')) throw new Error('Wings service or Docker daemon did not remain active after provisioning.');
+  const apiProbe=await exec(ssh,`curl -k -sS --connect-timeout 8 --max-time 15 -o /tmp/toyin-wings-final -w '%{http_code}' -H 'Host: ${c.nodeDomain}' https://127.0.0.1/api/system`,()=>{});
+  if(!/^(200|401|403|404)$/.test(apiProbe.trim())) throw new Error(`Wings API did not answer through the node HTTPS proxy (HTTP ${apiProbe.trim()||'000'}). No Panel-to-Wings success is claimed.`);
   const keyIdentifier=apiToken.slice(0,16);
   const deleteKeyPhp=`require 'vendor/autoload.php'; $app=require 'bootstrap/app.php'; $kernel=$app->make(Illuminate\\Contracts\\Console\\Kernel::class); $kernel->bootstrap(); Pterodactyl\\Models\\ApiKey::where('identifier', ${JSON.stringify(keyIdentifier)})->delete();`;
   await exec(ssh,`cd /var/www/pterodactyl && php -r ${q(`eval(base64_decode('${Buffer.from(deleteKeyPhp).toString('base64')}'));`)}`,()=>{});
