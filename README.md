@@ -9,7 +9,7 @@ Independent Telegram bot project. Node.js 20+, no native SQLite modules.
 4. `npm start`
 
 ## Provisioning behaviour and limits
-The bot edits one Telegram status message while installation runs, keeps the latest three timestamped lines, and avoids logging passwords, API tokens or Wings configuration. SSH credentials are encrypted in the bot's local JSON database. SSH host keys are pinned on first successful authorization and checked on later connections; a changed host key is rejected.
+The bot edits one Telegram status message while installation runs, keeps the latest three timestamped lines, and avoids logging passwords, API tokens or Wings configuration. When the user presses Install Panel, the bot collects the VPS public IPv4, SSH port (default 22), username (default root), and SSH password. It authenticates first and reuses that exact live SSH connection for the selected Pterodactyl or Pelican installation; it does not persist the SSH password or require a separate /authorize step. SSH host keys are pinned for the lifetime of that authenticated connection; a changed host key during connection setup is rejected.
 
 The Pterodactyl path pins Panel v1.15.3 and Wings v1.13.6 because this build uses the 1.x Application API and Nest/Egg schema; it installs the Panel, creates a least-privilege temporary Application API key, creates a location and node, adds the configured allocations (a broad range on conventional VPSs or three explicitly mapped ports on Fly), generates the node-specific Wings configuration, and starts Wings. On conventional systemd VPSs Wings runs as a systemd service. On the M•Toyin Cloud image Wings runs under Supervisor because that guest does not boot systemd. The temporary API key is deleted after provisioning.
 
@@ -29,15 +29,15 @@ Pterodactyl: Ubuntu 22.04/24.04/26.04 or Debian 12/13. Pelican: supported Ubuntu
 Static checks and successful SSH provisioning do not prove a real hosting platform. Before accepting customer workloads, test the deployed build with a disposable VPS: sign in to the Panel, confirm the node shows healthy/connected, create a test Minecraft or generic Node.js server, verify install/start/stop/console/SFTP, test a real TCP and UDP allocation from an external network, reboot the machine and confirm Docker/Wings restart, then verify persistent server files and backups. Do not advertise production game hosting until these checks pass.
 
 ## SSH connection diagnostics (updated build)
-The installer now performs a TCP reachability check before starting SSH. If TCP fails, the status tells you whether the host/port is unreachable. If TCP succeeds but the SSH handshake times out, the port is reachable but is not completing an SSH greeting; verify that the entered port is the VPS `sshd` port (normally 22), that the provider firewall permits inbound SSH from the bot host's outbound IP, and that the SSH daemon is running. Do not enter a panel URL, HTTP port 80/443, or a Fly private address that is not routable from the bot host. SSH authorization establishes one TCP socket and hands that same socket to ssh2 (no disposable probe/second-connect race), retries within a 60-second overall deadline, supports password and password-based keyboard-interactive authentication, uses SSH keepalives, and reports TCP, banner, handshake and credential failures separately. Passwords are not written to logs.
+The installer connects directly with ssh2 (no separate TCP probe), retries within a 60-second overall deadline, supports password and password-based keyboard-interactive authentication, uses 10-second SSH keepalives with a 60-interval tolerance while the user completes the installer form, and reports banner, handshake and credential failures separately. The same authenticated socket is passed into the provisioning functions, avoiding a second SSH login between authorization and installation. If the SSH server closes before sending its banner, check the public IP, mapped public SSH port, provider firewall and the VPS sshd listener. Do not enter a panel URL, HTTP port 80/443, or an unroutable private address. Passwords are not written to logs or the bot database.
 
 
 ## M•Toyin Cloud machine defaults
 
 For M•Toyin Cloud machines, enter the actual SSH username and public SSH port shown by the machine setup (commonly `root` and `22`). The machine image may listen on guest port `2222` while the provider maps public TCP port `22` to it; use the public port from the machine details.
 
-### One-time VPS authorization fields
-`/authorize` now collects these four fields in order: public HOST IPv4, SSH PORT (enter `22`), SSH USERNAME (enter `root`), and SSH PASSWORD. The bot tests the SSH connection for up to 60 seconds and only saves the credentials after SSH authentication succeeds. If the error is `TCP connect timed out`, the bot cannot reach `HOST_IP:22` at the network level; check the VPS public IP, inbound firewall/security-group rule for TCP 22, and that sshd is listening on port 22. A password or username change cannot fix a TCP timeout.
+### Install flow
+Press `🚀 Install Panel` (or send `/install`) and enter the public VPS IPv4, SSH port, SSH username and password. Port defaults to `22` and username defaults to `root` if left blank. After authentication, choose Pterodactyl or Pelican and complete the panel details. The same authenticated SSH session is reused for the entire installation. Use `/cancel` to close the session. The SSH password is held only in memory during authentication and is not saved. A Render restart during an installation will end the in-memory SSH session; start the install again after the service is back.
 
 
 ## Live Docker and Wings capability checks
@@ -47,4 +47,4 @@ The installer runs Docker daemon/socket, test-container, network and privileged-
 
 ## Render deployment
 
-This repository includes a Dockerfile and `render.yaml` for a single-instance Render Background Worker. Follow `RENDER-DEPLOYMENT.md`. The Render Blueprint attaches a persistent disk at `/var/data` and stores the bot database at `/var/data/database.json`. A persistent disk requires a paid Render service. Keep `CREDENTIALS_SECRET` stable so encrypted VPS authorizations remain readable. Run only one instance of this bot token.
+This repository includes a Dockerfile and `render.yaml` for a single-instance Render Background Worker. Follow `RENDER-DEPLOYMENT.md`. The Render Blueprint attaches a persistent disk at `/var/data` and stores the bot database at `/var/data/database.json`. A persistent disk requires a paid Render service. `CREDENTIALS_SECRET` remains in the deployment template for compatibility with older encrypted VPS records; the new install flow does not save new SSH passwords. Run only one instance of this bot token.
