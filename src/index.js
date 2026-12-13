@@ -91,7 +91,7 @@ bot.on('text',async ctx=>{
  if(step==='authHost'){const octets=value.split('.').map(Number);if(octets.some(n=>n>255)){await say(ctx,'Invalid IPv4 address. Enter the VPS HOST IP again:');return;}s.data.host=value;s.step='authPort';await say(ctx,'Enter SSH PORT. For your Fly machine use 2222 (sshd); for a standard VPS use 22. You can send /skip to use 2222:');return;}
  if(step==='authPort'){const n=value==='/skip'?2222:Number(value);if(!Number.isInteger(n)||n<1||n>65535){await say(ctx,'Enter a valid SSH port: 2222 for your Fly machine or 22 for a standard VPS.');return;}s.data.port=n;s.step='authUsername';await say(ctx,'Enter SSH USERNAME (root):');return;}
  if(step==='authUsername'){s.data.username=value;s.step='authPassword';await say(ctx,'Enter SSH PASSWORD for this VPS. It is used only for this live connection and is not saved.');return;}
- if(step==='authPassword'){s.data.password=value;const status=await say(ctx,'🔐 Connecting to VPS…');try{s.ssh=await connectSSH(s.data,line=>{console.log(`[VPS-AUTH ${new Date().toISOString()}] ${line}`);return ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`🔐 VPS authorization\n${line}`).catch(e=>console.error('[VPS-AUTH] Telegram status update failed:',e?.message||e));});delete s.data.password;s.step='panelType';await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,'✅ VPS SSH authentication successful.\n\nThis SAME connection will be used for the entire installation. Choose:',Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));}catch(e){await closeSession(id);await ctx.telegram.editMessageText(ctx.chat.id,status.message_id,undefined,`❌ VPS authorization failed\n${String(e.message||e).slice(0,1200)}\n\nPress 🚀 Install Panel to try again.`).catch(()=>{});}return;}
+ if(step==='authPassword'){s.data.sshPassword=value;s.step='panelType';await say(ctx,'✅ SSH details captured. Connection will be established securely when you start installation. Choose:');await say(ctx,'Select your Panel type:',Markup.inlineKeyboard([[Markup.button.callback('Pterodactyl','panel_ptero'),Markup.button.callback('Pelican','panel_pelican')]]));return;}
  if(step==='gamePorts'){
   if(value==='/skip') s.data.gamePorts='';
   else {
@@ -118,6 +118,8 @@ bot.on('text',async ctx=>{
   const liveLog=createLiveLog(ctx,id,status.message_id);
   try{
    liveLog.push('Installation request accepted.');
+   s.ssh=await connectSSH({host:d.host,port:d.port,username:d.username,password:d.sshPassword},line=>liveLog.push(line));
+   delete d.sshPassword;
    const result=await provision(d,line=>liveLog.push(line),s.ssh);
    await liveLog.flush();
    if(result.panelOnly && result.panelType==='pelican'){

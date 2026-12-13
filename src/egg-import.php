@@ -58,8 +58,24 @@ foreach ($files as $file) {
         $parts = preg_split('~[\\/]~', $relative);
         $top = strtolower($parts[0] ?? 'other');
         $nestPart = in_array($top, ['games', 'generic', 'applications'], true) ? ($parts[1] ?? ucfirst($top)) : ($parts[0] ?? 'Other');
-        $nestName = ucfirst(str_replace(['_', '-'], ' ', $nestPart));
-        if ($nestName === '') $nestName = 'Other';
+        $nestKey = strtolower(trim(preg_replace('/\s+/', ' ', str_replace(['_', '-'], ' ', $nestPart))));
+        // Strict import allow-list: only the five requested nests are added by this installer.
+        // Existing Panel nests/eggs are never deleted or modified by this importer.
+        $nestAliases = [
+            'minecraft' => 'Minecraft',
+            'source' => 'Source Engine',
+            'source engine' => 'Source Engine',
+            'sourceengine' => 'Source Engine',
+            'voice' => 'Voice Server',
+            'voice server' => 'Voice Server',
+            'voice servers' => 'Voice Server',
+            'rust' => 'Rust',
+            'python' => 'Bots',
+            'nodejs' => 'Bots',
+            'node js' => 'Bots',
+        ];
+        if (!isset($nestAliases[$nestKey])) { $skipped++; continue; }
+        $nestName = $nestAliases[$nestKey];
         // Keep the two general-purpose bot runtimes together in the user's Bots nest.
         // These are official generic-eggs definitions; only their Panel display names change.
         if ($top === 'generic' && strtolower((string)($parts[1] ?? '')) === 'python') {
@@ -183,4 +199,40 @@ foreach ($files as $file) {
 }
 $botsNest = Nest::where('name', 'Bots')->first();
 $botsEggs = $botsNest ? Egg::where('nest_id', $botsNest->id)->whereIn('name', ['Python Engine', 'NODE JS'])->count() : 0;
+// Make the two Bot eggs predictable for newly-created servers and update existing servers
+// attached to these eggs without changing their Docker image or user variables.
+if ($botsNest) {
+    $nodeEgg = Egg::where('nest_id', $botsNest->id)->where('name', 'NODE JS')->first();
+    if ($nodeEgg) {
+        $nodeEgg->startup = 'if [[ -f package.json ]]; then if [[ -f package-lock.json ]]; then npm ci --include=dev || npm install --include=dev; else npm install --include=dev; fi; fi; eval "exec ${CMD_RUN:-npm start}"';
+        $nodeEgg->save();
+        EggVariable::updateOrCreate(['egg_id' => $nodeEgg->id, 'env_variable' => 'CMD_RUN'], [
+            'name' => 'Run command', 'description' => 'Command used to start the application after dependency installation.',
+            'default_value' => 'npm start', 'user_viewable' => true, 'user_editable' => true,
+            'rules' => 'required|string|max:200', 'field_type' => 'text',
+        ]);
+        foreach (\Pterodactyl\Models\Server::where('egg_id', $nodeEgg->id)->get() as $server) {
+            $server->startup = $nodeEgg->startup;
+            $server->save();
+        }
+    }
+    $pythonEgg = Egg::where('nest_id', $botsNest->id)->where('name', 'Python Engine')->first();
+    if ($pythonEgg) {
+        $pythonEgg->startup = 'REQ="${REQUIREMENTS_FILE:-requirements.txt}"; if [[ -f "$REQ" ]]; then python -m pip install --disable-pip-version-check -r "$REQ"; fi; exec python "${PY_FILE:-app.py}"';
+        $pythonEgg->save();
+        EggVariable::updateOrCreate(['egg_id' => $pythonEgg->id, 'env_variable' => 'PY_FILE'], [
+            'name' => 'Python file', 'description' => 'Python entry point.', 'default_value' => 'app.py',
+            'user_viewable' => true, 'user_editable' => true, 'rules' => 'required|string|max:100', 'field_type' => 'text',
+        ]);
+        EggVariable::updateOrCreate(['egg_id' => $pythonEgg->id, 'env_variable' => 'REQUIREMENTS_FILE'], [
+            'name' => 'Requirements file', 'description' => 'Requirements file path.', 'default_value' => 'requirements.txt',
+            'user_viewable' => true, 'user_editable' => true, 'rules' => 'required|string|max:100', 'field_type' => 'text',
+        ]);
+        foreach (\Pterodactyl\Models\Server::where('egg_id', $pythonEgg->id)->get() as $server) {
+            $server->startup = $pythonEgg->startup;
+            $server->save();
+        }
+    }
+}
+echo "ALLOWED_NESTS=Minecraft,Source Engine,Voice Server,Rust,Bots\n";
 echo "IMPORTED=$imported SKIPPED=$skipped FAILED=$failed IMAGES=" . count($imageReferences) . " BOTS_EGGS=$botsEggs\n";
