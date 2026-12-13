@@ -1,42 +1,43 @@
 {
-  "_comment": "Toyin VPS installer bundled egg definition. Import through Pterodactyl Admin > Nests > Import Egg.",
+  "_comment": "Toyin Bots nest Node.js egg. Imports with the Panel's standard Egg importer.",
   "meta": {
     "version": "PTDL_v2",
     "update_url": null
   },
-  "exported_at": "2026-12-10T00:00:00+00:00",
-  "name": "Node.js",
+  "exported_at": "2026-12-13T00:00:00+00:00",
+  "name": "NODE JS",
   "author": "support@pterodactyl.io",
-  "description": "Node.js application egg. Installs dependencies when package.json exists.",
+  "description": "Node.js bot/application egg. Automatically installs dependencies from package.json and package-lock.json before running CMD_RUN.",
   "features": null,
   "docker_images": {
-    "Node.js 22": "ghcr.io/parkervcp/yolks:nodejs_22",
-    "Node.js 20": "ghcr.io/parkervcp/yolks:nodejs_20"
+    "Node.js 24": "ghcr.io/pterodactyl/yolks:nodejs_24",
+    "Node.js 22": "ghcr.io/pterodactyl/yolks:nodejs_22",
+    "Node.js 20": "ghcr.io/pterodactyl/yolks:nodejs_20"
   },
   "file_denylist": [],
-  "startup": "{{STARTUP_FILE}}",
+  "startup": "if [[ -f package.json ]]; then if [[ -f package-lock.json ]]; then npm ci --include=dev || npm install --include=dev; else npm install --include=dev; fi; fi; eval \"exec ${CMD_RUN:-npm start}\"",
   "config": {
     "files": "{}",
-    "startup": "{\"done\": \"listening\"}",
+    "startup": "{}",
     "logs": "{}",
     "stop": "^C"
   },
   "scripts": {
     "installation": {
       "script": "#!/bin/bash\\napt-get update\\napt-get install -y curl ca-certificates\\n",
-      "container": "node:20-bookworm-slim",
+      "container": "ghcr.io/pterodactyl/installers:debian",
       "entrypoint": "bash"
     }
   },
   "variables": [
     {
-      "name": "Startup file",
-      "description": "Startup file",
-      "env_variable": "STARTUP_FILE",
-      "default_value": "index.js",
+      "name": "Run command",
+      "description": "Command used to start the application after dependency installation",
+      "env_variable": "CMD_RUN",
+      "default_value": "npm start",
       "user_viewable": true,
       "user_editable": true,
-      "rules": "required|string|max:100"
+      "rules": "required|string|max:200"
     }
   ]
 }

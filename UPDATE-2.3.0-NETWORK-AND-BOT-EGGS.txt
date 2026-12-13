@@ -1,0 +1,22 @@
+TOYIN INSTALLER 2.3.0 — NETWORK AND BOT EGG UPDATE
+
+This update is based on the Termius-modified 2.2.9 source.
+
+Changes:
+- Fly Machines: adds an idempotent Supervisor one-shot helper that discovers the default uplink and Docker IPv4 bridge subnets, enables IPv4 forwarding, and applies NAT/forward rules without restarting Docker.
+- The helper is re-run during the live Docker network test and after Wings starts so the probe and Pterodactyl bridge subnets receive NAT rules.
+- Wings readiness now requires a real container HTTPS request to registry.npmjs.org, not only a default-route check.
+- Standard VPS Docker networking is not modified by the Fly-only NAT helper; standard VPS readiness also checks container DNS/HTTPS egress.
+- Bots nest: Python Engine and NODE JS use Pterodactyl yolks images, with Python 3.13 and Node.js 24 preferred when available.
+- Node.js startup installs dependencies from package.json (npm ci when package-lock.json exists, with npm install fallback), then runs CMD_RUN (default: npm start).
+- Python startup installs dependencies from REQUIREMENTS_FILE (default: requirements.txt), then runs PY_FILE (default: app.py).
+- The importer updates the two Bot egg startup commands and required variables for those eggs, and updates startup commands on existing servers using those eggs. It does not delete existing nests, eggs, servers, or customer data.
+- New installs import only the five allowed nest families: Minecraft, Source Engine, Voice Server, Rust, and Bots.
+- Added .env.example only; the real .env and credentials are not included.
+
+Validation performed locally:
+- Node.js syntax checks passed.
+- PHP syntax check passed.
+- Bash syntax checks passed for the Fly NAT helper and both Bot startup commands.
+- Python egg JSON and Node.js egg JSON parsed successfully.
+- Full live VPS/Fly installation and external port reachability have not yet been tested. No zero-error guarantee is made; the installer keeps live capability gates and will not claim Wings readiness when required tests fail.

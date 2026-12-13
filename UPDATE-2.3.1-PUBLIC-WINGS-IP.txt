@@ -1,0 +1,16 @@
+TOYIN INSTALLER 2.3.1 — PUBLIC WINGS IP / DOMAIN ENDPOINT
+
+Changes in this update:
+- For standard systemd VPS installations, the Panel and Wings may use the same public IPv4 address on separate ports.
+- IP endpoints use HTTP: Panel on port 80 and Wings API on port 8080. DNS endpoints continue to use HTTPS and the Wings hostname certificate.
+- Wings API bind address is explicitly set to 0.0.0.0:8080.
+- Installer verifies that Wings is listening on a public interface and checks the local Wings API.
+- Existing Node-1 is updated to the selected FQDN/IP, scheme and daemon ports instead of silently retaining stale node settings.
+- Panel/Wings API authentication is retained. No Cloudflare Access, external login page, or IP allowlist is added by this installer; privileged Wings operations remain protected by Wings tokens.
+- Firewall rules include TCP 8080 and TCP 2022 when UFW is active. Provider firewalls/security groups must also allow these ports.
+
+Important limitations:
+- A successful local bind check does not prove that a cloud provider exposes the port publicly. Verify inbound TCP 8080 and 2022 in the provider network/firewall. Game allocations also need provider-level port forwarding.
+- Fly Machine IP-only provisioning still follows its dedicated panel-only branch in this build because Fly app ingress must be explicitly configured for the Wings daemon port. This update does not claim to configure Fly platform ingress automatically.
+- Pelican remains DNS/HTTPS-only in this installer.
+- No live VPS installation was performed as part of building this ZIP.

@@ -1,8 +1,8 @@
 {
   "name": "toyin-vps-ptero-install-bot",
-  "version": "2.2.9",
+  "version": "2.3.1",
   "private": true,
-  "description": "Toyin Pterodactyl installer - robust Laravel API key bootstrap and persistent Fly Wings config path",
+  "description": "Toyin Pterodactyl installer - public Wings IP/domain endpoint and persistent Docker networking",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
